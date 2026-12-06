@@ -298,7 +298,7 @@ The image is built by [`.github/docker/Dockerfile`](../.github/docker/Dockerfile
 
 [`.github/workflows/e2e.yml`](../.github/workflows/e2e.yml) tests the image the way Airbyte runs it: the platform registering a custom connector, running `spec`, `check` and `discover` as Kubernetes jobs, storing the catalog, applying a configured catalog, and passing state between syncs.
 
-The mock runs as a Docker container on the `kind` network that `abctl` creates for its cluster. Airbyte's connector pods reach it by its IP on that network, through the kind node; the runner reads its control endpoints through a published port.
+The mock runs as a Docker container on the `kind` network that `abctl` creates for its cluster. Airbyte's connector pods reach it by its IP on that network, through the kind node, and the runner reads its control endpoints at the same IP.
 
 ```mermaid
 sequenceDiagram
