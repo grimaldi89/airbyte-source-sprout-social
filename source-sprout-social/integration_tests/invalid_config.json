@@ -1,0 +1,8 @@
+{
+  "customer_id": 1234567,
+  "credentials": {
+    "auth_type": "api_token",
+    "api_token": "invalid-token"
+  },
+  "start_date": "2026-11-01"
+}

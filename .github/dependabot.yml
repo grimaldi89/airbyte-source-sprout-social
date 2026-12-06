@@ -1,0 +1,53 @@
+# Weekly dependency updates, as pull requests into dev that go through the
+# same checks as any other change. They don't touch the connector files, so
+# they don't need a version bump.
+#
+# Not covered here, on purpose:
+# - The declarative manifest base image (metadata.yaml, manifest.yaml) is
+#   upgraded by hand. See "Upgrading the CDK" in CONTRIBUTING.md.
+# - airbyte-cdk in the unit tests must match the base image's CDK, so it is
+#   upgraded together with it, not by Dependabot.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /source-sprout-social/unit_tests
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    # Only update poetry.lock; the version ranges in pyproject.toml stay as they are.
+    versioning-strategy: lockfile-only
+    commit-message:
+      prefix: test
+    ignore:
+      - dependency-name: airbyte-cdk
+    groups:
+      test-dependencies:
+        patterns: ["*"]
+
+  # The mock server's base image (python:3.12-slim).
+  - package-ecosystem: docker
+    directory: /mock_server
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: test
+    ignore:
+      # Stay on Python 3.12, the version the connector's base image uses.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]

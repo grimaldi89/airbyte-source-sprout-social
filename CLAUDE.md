@@ -16,7 +16,7 @@ Talk to the owner in Portuguese.
 - Auth: API token **and** OAuth client_credentials (`POST https://identity.sproutsocial.com/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token`, form fields client_id, client_secret, grant_type=client_credentials, scope=organization_id). Both sent as `Authorization: Bearer`.
 - Streams: clients, profiles, tags, groups, users, topics, teams, queues (metadata, full refresh); profile_analytics (daily), post_analytics, messages, listening_messages, listening_metrics, cases (incremental).
 
-## Design (planned)
+## Connector (`source-sprout-social/`, done)
 
 - Manifest-only low-code connector, `airbyte/source-declarative-manifest:7.49.0`, small `components.py`.
 - Config: customer_id, credentials (oneOf api_token / oauth2 client_credentials), start_date, lookback days, optional profile_ids / topic_ids, profile_metrics / post_metrics lists. Hidden `api_url` (default https://api.sproutsocial.com) and `token_url`, so tests point to the mock.
@@ -29,6 +29,9 @@ Talk to the owner in Portuguese.
 - cases: `updated_time.in(...)` windows of at most 7 days, cursor paging, sort updated_time:asc.
 - Range filters use `..` (inclusive end) with inclusive window ends.
 - Rate limit 60 req/min: `api_budget` + RATE_LIMITED on 429, RETRY on 202 and 5xx, config error on 401/403.
+- As built: metrics are free strings (no enum) with defaults in the manifest's jinja; profile windows P365D, posts P90D (guid cursor), messages P7D, listening messages P1D, listening metrics P30D, cases P7D; every body sends `timezone: UTC`; lookback `P{lookback_days}D` (default 7) on every incremental stream; budget 58/min. `url` (not deprecated `url_base`/`path`).
+- Unit tests (`unit_tests/`, Poetry, airbyte-cdk pinned to 7.49.0, which needs Python >= 3.11, so CI matrix is 3.11-3.13) start the mock in-process with its clock frozen at test start, and load the manifest without `api_budget`. Local venv: `.venv/` at the repo root (`pip install airbyte-cdk==7.49.0 pytest`).
+- The CDK drops null values from records; one OAuth token request per stream (each stream has its own authenticator).
 
 ## Mock server (`mock_server/sprout_mock/`, stdlib only)
 
@@ -43,11 +46,11 @@ Done:
 - Tests in `mock_server/tests/` (pytest, server in a thread, clock frozen at 2026-12-06T12:00Z): `cd mock_server && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/pytest`. Inbox messages have `_action_last_update` only if a reply happened by "now", so `action_last_update_time` filters only match messages with an action.
 - `mock_server/Dockerfile` (python:3.12-slim + tzdata, non-root, healthcheck on `/_mock/health`, port 8080): `docker build -t sprout-mock:dev mock_server`, configured with `SPROUT_MOCK_*` env vars.
 
+- Docs: README, CONTRIBUTING, `docs/architecture.md` (includes the table of docs ambiguities), `docs/integrations/sources/sprout-social.md`.
+- `.github/`: CI (version check, unit tests, mock tests, spec/discover, check+read against the mock container, gitleaks), E2E (abctl + mock container on the `kind` network, reached by IP), release, branch policy, rulesets, Dependabot. No repository secrets are needed.
+
 To do:
-- the connector (manifest, metadata, components, schemas, unit tests)
-- docs
-- `.github/`
-- E2E, running the mock container on the `kind` docker network so Airbyte pods reach it by IP
+- Get CI and E2E green on GitHub, then the owner imports the rulesets and sets `dev` as default branch.
 
 ## Docs ambiguities to document (and how the mock resolves them)
 

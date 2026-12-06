@@ -1,0 +1,121 @@
+name: E2E
+
+# Installs a real Airbyte (abctl, on a kind cluster) on the runner, registers
+# the connector image built from this commit as a custom source, and syncs
+# from the Sprout Social mock server to the /dev/null destination. The mock
+# runs as a container on the kind Docker network, so Airbyte's pods reach it
+# by IP. See .github/scripts/airbyte_e2e.py for the steps.
+
+on:
+  # Runs on pull requests only: the dev ruleset requires branches to be up to
+  # date, so what a pull request tests is exactly what lands on dev.
+  pull_request:
+  workflow_dispatch:
+  # On main, the Release workflow calls this before publishing anything.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  BASE_IMAGE: docker.io/airbyte/source-declarative-manifest:7.49.0
+  IMAGE_REPOSITORY: ghcr.io/grimaldi89/source-sprout-social
+  ABCTL_CLUSTER: airbyte-abctl
+  ABCTL_VERSION: v0.30.4
+
+jobs:
+  airbyte-e2e:
+    name: E2E (Airbyte)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the connector and mock images
+        run: |
+          tag="e2e-${GITHUB_SHA::12}"
+          echo "IMAGE_TAG=$tag" >> "$GITHUB_ENV"
+          docker build -f .github/docker/Dockerfile \
+            --build-arg BASE_IMAGE="$BASE_IMAGE" \
+            --build-arg CONNECTOR_VERSION="$tag" \
+            -t "$IMAGE_REPOSITORY:$tag" source-sprout-social
+          docker run --rm "$IMAGE_REPOSITORY:$tag" spec | grep -q '"type":"SPEC"'
+          docker build -t sprout-mock:e2e mock_server
+
+      - name: Install Airbyte
+        env:
+          # The get.airbyte.com script looks up the latest release through the
+          # GitHub API without a token, which runners often get rate limited on.
+          # Download a pinned version with the workflow token instead.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$ABCTL_VERSION" --repo airbytehq/abctl \
+            --pattern "abctl-$ABCTL_VERSION-linux-amd64.tar.gz" --dir /tmp/abctl
+          tar -xzf "/tmp/abctl/abctl-$ABCTL_VERSION-linux-amd64.tar.gz" -C /tmp/abctl
+          sudo install -m 755 "$(find /tmp/abctl -type f -name abctl)" /usr/local/bin/abctl
+          abctl version
+          abctl local install --low-resource-mode --no-browser
+
+      - name: Load the connector image into the cluster
+        run: |
+          docker save "$IMAGE_REPOSITORY:$IMAGE_TAG" \
+            | docker exec -i "$ABCTL_CLUSTER-control-plane" ctr --namespace=k8s.io images import -
+          docker exec "$ABCTL_CLUSTER-control-plane" crictl images | grep source-sprout-social
+
+      - name: Start the mock server on the kind network
+        run: |
+          # The real rate limit (60/min), so the connector's API budget is exercised.
+          # No published port: a port published on the kind network resets
+          # connections on the runner, so both the runner and the pods use the
+          # container's IP on that network.
+          docker run -d --name sprout-mock --network kind sprout-mock:e2e
+          ip=$(docker inspect -f '{{ (index .NetworkSettings.Networks "kind").IPAddress }}' sprout-mock)
+          test -n "$ip"
+          url="http://$ip:8080"
+          echo "MOCK_API_URL=$url" >> "$GITHUB_ENV"
+          echo "MOCK_CONTROL_URL=$url" >> "$GITHUB_ENV"
+          healthy=false
+          for _ in $(seq 30); do
+            if curl -fsS "$url/_mock/health"; then healthy=true; break; fi
+            sleep 2
+          done
+          if [ "$healthy" != true ]; then docker logs sprout-mock; exit 1; fi
+          # Pods reach the mock through the kind node.
+          docker exec "$ABCTL_CLUSTER-control-plane" curl -fsS "$url/_mock/health"
+
+      - name: Get Airbyte credentials
+        run: |
+          creds=$(abctl local credentials | sed 's/\x1b\[[0-9;]*m//g')
+          client_id=$(echo "$creds" | grep -i 'client-id' | awk '{print $NF}')
+          client_secret=$(echo "$creds" | grep -i 'client-secret' | awk '{print $NF}')
+          test -n "$client_id" && test -n "$client_secret"
+          echo "::add-mask::$client_secret"
+          echo "AIRBYTE_CLIENT_ID=$client_id" >> "$GITHUB_ENV"
+          echo "AIRBYTE_CLIENT_SECRET=$client_secret" >> "$GITHUB_ENV"
+
+      - name: Run the E2E test
+        run: python3 .github/scripts/airbyte_e2e.py
+
+      - name: Collect diagnostics
+        if: failure()
+        run: |
+          export KUBECONFIG=~/.airbyte/abctl/abctl.kubeconfig
+          mkdir -p diagnostics
+          docker logs sprout-mock > diagnostics/sprout-mock.log 2>&1 || true
+          curl -fsS "$MOCK_CONTROL_URL/_mock/requests" > diagnostics/mock-requests.json 2>&1 || true
+          kubectl get pods -A -o wide > diagnostics/pods.txt 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > diagnostics/events.txt 2>&1 || true
+          for pod in $(kubectl get pods -n airbyte-abctl -o name 2>/dev/null); do
+            kubectl logs -n airbyte-abctl "$pod" --all-containers --tail=500 > "diagnostics/$(basename "$pod").log" 2>&1 || true
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: airbyte-diagnostics
+          path: diagnostics/
+          retention-days: 7

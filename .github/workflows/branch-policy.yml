@@ -1,0 +1,71 @@
+name: Branch policy
+
+# main only accepts pull requests from the dev branch of this repository.
+#
+# The check must not be something a pull request can edit away, so it doesn't
+# run on pull_request (which uses the workflow from the pull request's branch).
+# GitHub blocks pull_request_target on public repositories by default, so it
+# runs on workflow_run instead: workflow_run always uses this file as it is on
+# the default branch. It reads the open pull requests for the commit and sets
+# the "Branch policy (protected)" commit status, which the main ruleset requires.
+#
+# It never checks out or runs pull request code. Branch names come from the
+# GitHub API and are only compared as data.
+
+on:
+  workflow_run:
+    workflows: ["Pull request events"]
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  branch-policy:
+    name: Branch policy
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      - name: Set the Branch policy status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+            --jq '[.[] | select(.head.sha == env.SHA) | {number, base: .base.ref, head: .head.ref, head_repo: .head.repo.full_name}]' \
+            | jq -s 'add' > prs.json
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          repo, sha = os.environ["REPO"], os.environ["SHA"]
+          prs = json.load(open("prs.json")) or []
+          into_main = [p for p in prs if p["base"] == "main"]
+          bad = [p for p in into_main if p["head"] != "dev" or p["head_repo"] != repo]
+
+          if bad:
+              state = "failure"
+              description = "main only accepts pull requests from dev. Retarget to dev: " + ", ".join(
+                  f"#{p['number']}" for p in bad)
+          elif into_main:
+              state, description = "success", "Pull request into main comes from dev"
+          else:
+              state, description = "success", "Not a pull request into main"
+
+          for p in prs:
+              print(f"#{p['number']}: {p['head_repo']}:{p['head']} -> {p['base']}")
+          print(f"{state}: {description}")
+          subprocess.run(
+              ["gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}",
+               "-f", f"state={state}",
+               "-f", "context=Branch policy (protected)",
+               "-f", f"description={description[:140]}",
+               "-f", f"target_url={os.environ['RUN_URL']}"],
+              check=True, stdout=subprocess.DEVNULL,
+          )
+          if state == "failure":
+              print(f"::error::{description}")
+          PY

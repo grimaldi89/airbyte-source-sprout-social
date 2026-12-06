@@ -1,0 +1,80 @@
+[
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "profile_analytics"
+      },
+      "stream_state": {
+        "state": {
+          "reporting_period": "2999-01-01"
+        }
+      }
+    }
+  },
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "post_analytics"
+      },
+      "stream_state": {
+        "state": {
+          "created_time": "2999-01-01T00:00:00Z"
+        }
+      }
+    }
+  },
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "messages"
+      },
+      "stream_state": {
+        "state": {
+          "created_time": "2999-01-01T00:00:00Z"
+        }
+      }
+    }
+  },
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "listening_messages"
+      },
+      "stream_state": {
+        "state": {
+          "created_time": "2999-01-01T00:00:00Z"
+        }
+      }
+    }
+  },
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "listening_metrics"
+      },
+      "stream_state": {
+        "state": {
+          "date": "2999-01-01"
+        }
+      }
+    }
+  },
+  {
+    "type": "STREAM",
+    "stream": {
+      "stream_descriptor": {
+        "name": "cases"
+      },
+      "stream_state": {
+        "state": {
+          "updated_time": "2999-01-01T00:00:00Z"
+        }
+      }
+    }
+  }
+]

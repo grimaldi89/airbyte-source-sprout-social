@@ -1,0 +1,226 @@
+name: CI
+
+on:
+  # Runs on pull requests only: the dev ruleset requires branches to be up to
+  # date, so what a pull request tests is exactly what lands on dev.
+  pull_request:
+  workflow_dispatch:
+  # On main, the Release workflow calls this before publishing anything.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  CONNECTOR_DIR: source-sprout-social
+  # Keep in sync with connectorBuildOptions.baseImage in metadata.yaml.
+  SDM_IMAGE: airbyte/source-declarative-manifest:7.49.0
+
+jobs:
+  version-check:
+    name: Version check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the versioning rules
+        run: python3 .github/scripts/check_version.py "origin/${{ github.base_ref }}"
+
+  unit-tests:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}/unit_tests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Install dependencies
+        run: |
+          poetry env use "$(which python)"
+          poetry install --no-root
+      - name: Run unit tests
+        # The tests start the mock server from ../../mock_server in-process.
+        run: poetry run pytest -v
+
+  mock-tests:
+    name: Mock server tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mock_server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the mock and pytest
+        run: pip install -e '.[test]'
+      - name: Run the mock server tests
+        run: pytest -v
+      - name: Build the mock image
+        run: |
+          docker build -t sprout-mock:ci .
+          docker run -d --name sprout-mock -p 8080:8080 sprout-mock:ci
+          for _ in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' sprout-mock)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs sprout-mock
+          exit 1
+
+  connector-checks:
+    name: Spec, discover and metadata checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the base image matches metadata.yaml
+        run: |
+          base_image=$(grep -oE 'airbyte/source-declarative-manifest:[0-9.]+' metadata.yaml)
+          echo "metadata.yaml: $base_image, workflow: $SDM_IMAGE"
+          test "docker.io/$base_image" = "docker.io/$SDM_IMAGE"
+
+      - name: Check the version has a changelog entry
+        run: |
+          version=$(grep -E '^\s+dockerImageTag:' metadata.yaml | awk '{print $2}' | tr -d '"')
+          doc=../docs/integrations/sources/sprout-social.md
+          echo "dockerImageTag: $version"
+          grep -qE "^\|\s*${version//./\\.}\s*\|" "$doc" \
+            || { echo "::error file=docs/integrations/sources/sprout-social.md::No changelog row for version $version"; exit 1; }
+
+      - name: Check the manifest version matches the base image
+        run: |
+          manifest_version=$(grep -E '^version:' manifest.yaml | awk '{print $2}')
+          image_version=${SDM_IMAGE##*:}
+          echo "manifest.yaml: $manifest_version, base image: $image_version"
+          test "$manifest_version" = "$image_version"
+
+      - name: Pull the declarative manifest image
+        run: docker pull "$SDM_IMAGE"
+
+      - name: spec
+        run: |
+          ../.github/scripts/run_connector.sh spec > spec.jsonl
+          python3 ../.github/scripts/check_output.py spec spec.jsonl
+
+      - name: discover
+        run: |
+          # discover makes no API calls, so dummy credentials are enough.
+          mkdir -p secrets
+          cat > secrets/ci_config.json <<'JSON'
+          {
+            "customer_id": 1,
+            "credentials": {"auth_type": "api_token", "api_token": "dummy-token-for-discover"},
+            "start_date": "2026-01-01"
+          }
+          JSON
+          ../.github/scripts/run_connector.sh discover --config /secrets/ci_config.json > discover.jsonl
+          python3 ../.github/scripts/check_output.py discover discover.jsonl
+
+  mock-api-tests:
+    name: Check and read against the mock API
+    runs-on: ubuntu-latest
+    env:
+      DOCKER_NETWORK: sprout-ci
+    defaults:
+      run:
+        working-directory: ${{ env.CONNECTOR_DIR }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start the mock server
+        working-directory: mock_server
+        run: |
+          docker network create "$DOCKER_NETWORK"
+          docker build -t sprout-mock:ci .
+          # The real rate limit (60/min), so the connector's API budget is exercised.
+          docker run -d --name sprout-mock --network "$DOCKER_NETWORK" sprout-mock:ci
+          for _ in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' sprout-mock)" = healthy ] && exit 0
+            sleep 2
+          done
+          docker logs sprout-mock
+          exit 1
+
+      - name: Write configs
+        run: |
+          mkdir -p secrets
+          python3 - <<'PY'
+          import datetime, json
+          base = {
+              "customer_id": 1234567,
+              "start_date": (datetime.date.today() - datetime.timedelta(days=5)).isoformat(),
+              "lookback_days": 1,
+              "api_url": "http://sprout-mock:8080",
+              "token_url": "http://sprout-mock:8080/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token",
+          }
+          configs = {
+              "oauth": {"auth_type": "oauth2", "client_id": "mock-client-id", "client_secret": "mock-client-secret"},
+              "api_token": {"auth_type": "api_token", "api_token": "mock-api-token"},
+              "invalid": {"auth_type": "api_token", "api_token": "invalid-token"},
+          }
+          for name, credentials in configs.items():
+              json.dump({**base, "credentials": credentials}, open(f"secrets/{name}.json", "w"))
+          PY
+
+      - name: check with OAuth
+        run: |
+          ../.github/scripts/run_connector.sh check --config /secrets/oauth.json > check_oauth.jsonl
+          python3 ../.github/scripts/check_output.py check check_oauth.jsonl
+
+      - name: check with an API token
+        run: |
+          ../.github/scripts/run_connector.sh check --config /secrets/api_token.json > check_token.jsonl
+          python3 ../.github/scripts/check_output.py check check_token.jsonl
+
+      - name: check with an invalid token fails
+        run: |
+          ../.github/scripts/run_connector.sh check --config /secrets/invalid.json > check_invalid.jsonl
+          python3 ../.github/scripts/check_output.py check-fails check_invalid.jsonl
+
+      - name: read
+        run: |
+          ../.github/scripts/run_connector.sh read --config /secrets/oauth.json \
+            --catalog /integration_tests/configured_catalog.json > read.jsonl
+          python3 ../.github/scripts/check_output.py read read.jsonl
+
+      - name: Requests the mock received
+        if: always()
+        run: |
+          docker exec sprout-mock python -c "
+          import collections, json, urllib.request
+          log = json.load(urllib.request.urlopen('http://127.0.0.1:8080/_mock/requests'))['data']
+          print(len(log), 'requests', dict(collections.Counter(e['status'] for e in log)))
+          "
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Findings fail the check. Commenting needs a write token, which
+          # Dependabot pull requests don't get.
+          GITLEAKS_ENABLE_COMMENTS: false

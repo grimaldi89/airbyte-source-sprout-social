@@ -1,0 +1,52 @@
+data:
+  allowedHosts:
+    hosts:
+      - api.sproutsocial.com
+      - identity.sproutsocial.com
+  registryOverrides:
+    oss:
+      enabled: true
+    cloud:
+      enabled: false
+  remoteRegistries:
+    pypi:
+      enabled: false
+      packageName: airbyte-source-sprout-social
+  connectorBuildOptions:
+    baseImage: docker.io/airbyte/source-declarative-manifest:7.49.0@sha256:349bbed19f7f62315db4f04d87e2b0b52f9fd4b1131d78d6a981db1681d627ad
+  connectorSubtype: api
+  connectorType: source
+  definitionId: d6cf09f9-9d62-4277-8a66-1452405aa100
+  dockerImageTag: 0.0.1
+  dockerRepository: airbyte/source-sprout-social
+  githubIssueLabel: source-sprout-social
+  icon: icon.svg
+  license: ELv2
+  name: Sprout Social
+  releaseDate: "2026-12-06"
+  releaseStage: alpha
+  supportLevel: community
+  documentationUrl: https://docs.airbyte.com/integrations/sources/sprout-social
+  tags:
+    - cdk:low-code
+    - language:manifest-only
+  connectorTestSuitesOptions:
+    - suite: unitTests
+    - suite: acceptanceTests
+      testSecrets:
+        - name: SECRET_SOURCE-SPROUT-SOCIAL__CREDS
+          fileName: config.json
+          secretStore:
+            type: GSM
+            alias: airbyte-connector-testing-secret-store
+  externalDocumentationUrls:
+    - title: Sprout Social API
+      url: https://api.sproutsocial.com/docs/
+      type: api_reference
+    - title: Sprout Social API rate limits
+      url: https://api.sproutsocial.com/docs/#rate-limits
+      type: rate_limits
+    - title: Sprout Social API authentication
+      url: https://api.sproutsocial.com/docs/#accessing-the-apis
+      type: authentication_guide
+metadataSpecVersion: "1.0"
