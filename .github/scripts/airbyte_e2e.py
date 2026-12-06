@@ -15,8 +15,8 @@ would through the UI:
     within the API's rate limit.
 
 The mock runs as a container on the kind network, so Airbyte's pods reach it
-by IP (MOCK_API_URL), and the runner reads its control endpoints through a
-published port (MOCK_CONTROL_URL).
+by IP (MOCK_API_URL). The runner reads its control endpoints at the same
+address (MOCK_CONTROL_URL).
 
 Configuration comes from environment variables:
     AIRBYTE_URL            default http://localhost:8000
@@ -25,7 +25,7 @@ Configuration comes from environment variables:
     IMAGE_REPOSITORY       connector image repository, already loaded into the cluster
     IMAGE_TAG              connector image tag
     MOCK_API_URL           the mock as the connector pods see it, e.g. http://172.18.0.3:8080
-    MOCK_CONTROL_URL       the mock as the runner sees it, default http://localhost:18080
+    MOCK_CONTROL_URL       the mock as the runner sees it, default MOCK_API_URL
 
 Uses only the standard library so it runs on a bare GitHub runner.
 """
@@ -40,7 +40,7 @@ import urllib.request
 
 AIRBYTE_URL = os.environ.get("AIRBYTE_URL", "http://localhost:8000").rstrip("/")
 MOCK_API_URL = os.environ.get("MOCK_API_URL", "").rstrip("/")
-MOCK_CONTROL_URL = os.environ.get("MOCK_CONTROL_URL", "http://localhost:18080").rstrip("/")
+MOCK_CONTROL_URL = (os.environ.get("MOCK_CONTROL_URL") or MOCK_API_URL).rstrip("/")
 OAUTH_TOKEN_PATH = "/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token"
 DEV_NULL_REPOSITORY = "airbyte/destination-dev-null"
 SYNC_TIMEOUT_SECONDS = 20 * 60
