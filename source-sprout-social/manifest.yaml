@@ -1,0 +1,1584 @@
+version: 7.49.0
+
+type: DeclarativeSource
+
+description: >-
+  Reads customer metadata, owned profile and post analytics, Smart Inbox
+  messages, Listening topic messages and metrics, and cases from the Sprout
+  Social API.
+
+check:
+  type: CheckStream
+  stream_names:
+    # Customer-scoped, so it also catches a wrong customer_id.
+    - groups
+
+api_budget:
+  type: HTTPAPIBudget
+  # 60 requests per minute, refilled continuously at one per second.
+  policies:
+    - type: MovingWindowCallRatePolicy
+      rates:
+        - limit: 58
+          interval: PT1M
+      matchers: []
+  ratelimit_remaining_header: X-RateLimit-Remaining
+  status_codes_for_ratelimit_hit:
+    - 429
+
+definitions:
+  authenticator:
+    type: SelectiveAuthenticator
+    authenticator_selection_path:
+      - credentials
+      - auth_type
+    authenticators:
+      api_token:
+        type: BearerAuthenticator
+        api_token: "{{ config['credentials']['api_token'] }}"
+      oauth2:
+        type: OAuthAuthenticator
+        grant_type: client_credentials
+        client_id: "{{ config['credentials']['client_id'] }}"
+        client_secret: "{{ config['credentials']['client_secret'] }}"
+        token_refresh_endpoint: >-
+          {{ config.get('token_url') or
+          'https://identity.sproutsocial.com/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token' }}
+        # The token endpoint wants scope=organization_id. The CDK's `scopes`
+        # option would send "scopes", so the field is added here instead.
+        refresh_request_body:
+          scope: organization_id
+
+  error_handler:
+    type: DefaultErrorHandler
+    max_retries: 8
+    backoff_strategies:
+      - type: ExponentialBackoffStrategy
+        factor: 2
+    response_filters:
+      - type: HttpResponseFilter
+        action: RATE_LIMITED
+        http_codes:
+          - 429
+      # "Request was processed successfully but not ready for a proper answer.
+      # Retry the request."
+      - type: HttpResponseFilter
+        action: RETRY
+        http_codes:
+          - 202
+      - type: HttpResponseFilter
+        action: FAIL
+        failure_type: config_error
+        http_codes:
+          - 401
+        error_message: >-
+          Sprout Social rejected the credentials. Check the API token, or the
+          OAuth client ID and secret.
+      - type: HttpResponseFilter
+        action: FAIL
+        failure_type: config_error
+        http_codes:
+          - 403
+        error_message: >-
+          Sprout Social denied access ({{ response.get('error') if response is
+          mapping else 'no details' }}). Check the customer ID, and that the
+          credentials can read the requested profiles and topics.
+      - type: HttpResponseFilter
+        action: FAIL
+        failure_type: config_error
+        http_codes:
+          - 400
+        error_message: >-
+          Sprout Social rejected the request: {{ response.get('error') if
+          response is mapping else 'no details' }}. Check the metric names in
+          the source configuration.
+
+  base_requester:
+    type: HttpRequester
+    authenticator:
+      $ref: "#/definitions/authenticator"
+    request_headers:
+      Accept: application/json
+    error_handler:
+      $ref: "#/definitions/error_handler"
+
+  get_requester:
+    $ref: "#/definitions/base_requester"
+    http_method: GET
+
+  post_requester:
+    $ref: "#/definitions/base_requester"
+    http_method: POST
+
+  record_selector:
+    type: RecordSelector
+    extractor:
+      type: CustomRecordExtractor
+      class_name: source_declarative_manifest.components.SproutRecordExtractor
+
+  # Page-based paging: stop on current_page = total_pages. A page past
+  # total_pages is a 400. If total_pages is missing (the listening example
+  # omits it), stop on a short page.
+  page_paginator:
+    type: DefaultPaginator
+    page_token_option:
+      type: RequestOption
+      inject_into: body_json
+      field_name: page
+    pagination_strategy:
+      type: CursorPagination
+      cursor_value: "{{ response['paging']['current_page'] + 1 }}"
+      stop_condition: >-
+        {{ not response.get('data') or not response.get('paging') or
+        ('total_pages' in response['paging'] and response['paging']['current_page'] >= response['paging']['total_pages']) or
+        ('total_pages' not in response['paging'] and response['data'] | length < 100) }}
+
+  # Cursor paging of the messages and cases endpoints: follow
+  # paging.next_cursor until a response has no paging object.
+  next_cursor_paginator:
+    type: DefaultPaginator
+    page_token_option:
+      type: RequestOption
+      inject_into: body_json
+      field_name: page_cursor
+    pagination_strategy:
+      type: CursorPagination
+      cursor_value: "{{ response['paging']['next_cursor'] }}"
+      stop_condition: "{{ not response.get('paging') or not response['paging'].get('next_cursor') }}"
+
+  # Analytics endpoints cap results at 10,000; the docs' workaround is a guid
+  # cursor: sort by guid and filter guid.gt(<last guid>) until a page is empty.
+  # The filter is added by the request body, from next_page_token.
+  guid_paginator:
+    type: DefaultPaginator
+    pagination_strategy:
+      type: CursorPagination
+      cursor_value: "{{ last_record['guid'] }}"
+      stop_condition: "{{ not last_record or last_page_size < 100 }}"
+
+  datetime_cursor:
+    type: DatetimeBasedCursor
+    cursor_field: created_time
+    # Requests use datetimes without offset plus "timezone": "UTC"; records
+    # carry UTC times with a Z.
+    datetime_format: "%Y-%m-%dT%H:%M:%S"
+    cursor_datetime_formats:
+      - "%Y-%m-%dT%H:%M:%SZ"
+      - "%Y-%m-%dT%H:%M:%S"
+    start_datetime:
+      type: MinMaxDatetime
+      datetime: "{{ config['start_date'] }}T00:00:00"
+      datetime_format: "%Y-%m-%dT%H:%M:%S"
+    end_datetime:
+      type: MinMaxDatetime
+      datetime: "{{ now_utc().strftime('%Y-%m-%dT%H:%M:%S') }}"
+      datetime_format: "%Y-%m-%dT%H:%M:%S"
+    cursor_granularity: PT1S
+    lookback_window: "P{{ config.get('lookback_days', 7) }}D"
+
+  date_cursor:
+    type: DatetimeBasedCursor
+    datetime_format: "%Y-%m-%d"
+    start_datetime:
+      type: MinMaxDatetime
+      datetime: "{{ config['start_date'] }}"
+      datetime_format: "%Y-%m-%d"
+    end_datetime:
+      type: MinMaxDatetime
+      datetime: "{{ today_utc().strftime('%Y-%m-%d') }}"
+      datetime_format: "%Y-%m-%d"
+    cursor_granularity: P1D
+    lookback_window: "P{{ config.get('lookback_days', 7) }}D"
+
+  streams:
+    clients:
+      type: DeclarativeStream
+      name: clients
+      primary_key:
+        - customer_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/metadata/client"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/clients"
+
+    profiles:
+      type: DeclarativeStream
+      name: profiles
+      primary_key:
+        - customer_profile_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/profiles"
+
+    tags:
+      type: DeclarativeStream
+      name: tags
+      primary_key:
+        - tag_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/tags"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/tags"
+
+    groups:
+      type: DeclarativeStream
+      name: groups
+      primary_key:
+        - group_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/groups"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/groups"
+
+    users:
+      type: DeclarativeStream
+      name: users
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/users"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/users"
+
+    topics:
+      type: DeclarativeStream
+      name: topics
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/topics"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/topics"
+
+    teams:
+      type: DeclarativeStream
+      name: teams
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/teams"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/teams"
+
+    queues:
+      type: DeclarativeStream
+      name: queues
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/queues"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/queues"
+
+    # Hidden parents: the profiles and topics to read, limited by the
+    # optional profile_ids and topic_ids.
+    selected_profiles:
+      type: DeclarativeStream
+      name: selected_profiles
+      primary_key:
+        - customer_profile_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+          record_filter:
+            type: RecordFilter
+            condition: >-
+              {{ not config.get('profile_ids') or record['customer_profile_id']
+              in config['profile_ids'] }}
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/profiles"
+
+    selected_topics:
+      type: DeclarativeStream
+      name: selected_topics
+      primary_key:
+        - id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/get_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/metadata/customer/topics"
+        record_selector:
+          $ref: "#/definitions/record_selector"
+          record_filter:
+            type: RecordFilter
+            condition: >-
+              {{ not config.get('topic_ids') or record['id'] | string in
+              config['topic_ids'] | map('string') | list }}
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/topics"
+
+    # --- analytics -------------------------------------------------------------
+
+    profile_analytics:
+      type: DeclarativeStream
+      name: profile_analytics
+      primary_key:
+        - customer_profile_id
+        - reporting_period
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/analytics/profiles"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters:
+                - "customer_profile_id.eq({{ stream_partition['profile_id'] }})"
+                - "reporting_period.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+              metrics: >-
+                {{ config.get('profile_metrics') or ['impressions',
+                'impressions_unique', 'reactions', 'likes', 'comments_count',
+                'shares_count', 'video_views', 'followers_gained',
+                'followers_lost', 'net_follower_growth',
+                'lifetime_snapshot.followers_count', 'posts_sent_count',
+                'posts_sent_by_post_type', 'posts_sent_by_content_type'] }}
+              limit: 1000
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        paginator:
+          $ref: "#/definitions/page_paginator"
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/selected_profiles"
+              parent_key: customer_profile_id
+              partition_field: profile_id
+      incremental_sync:
+        $ref: "#/definitions/date_cursor"
+        cursor_field: reporting_period
+        # The API allows at most one year per request.
+        step: P365D
+      transformations:
+        - type: AddFields
+          fields:
+            - path:
+                - customer_profile_id
+              value: "{{ record['dimensions']['customer_profile_id'] }}"
+              value_type: integer
+            - path:
+                - reporting_period
+              value: "{{ record['dimensions']['reporting_period.by(day)'] }}"
+              value_type: string
+        - type: RemoveFields
+          field_pointers:
+            - - dimensions
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/profile_analytics"
+
+    post_analytics:
+      type: DeclarativeStream
+      name: post_analytics
+      primary_key:
+        - guid
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/analytics/posts"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters: >-
+                {{ ['customer_profile_id.eq(' ~ stream_partition['profile_id'] ~ ')',
+                'created_time.in(' ~ stream_interval['start_time'] ~ '..' ~ stream_interval['end_time'] ~ ')']
+                + (['guid.gt(' ~ next_page_token['next_page_token'] ~ ')'] if next_page_token else []) }}
+              fields:
+                - guid
+                - created_time
+                - customer_profile_id
+                - profile_guid
+                - network
+                - post_type
+                - post_category
+                - content_category
+                - text
+                - title
+                - perma_link
+                - hashtags
+                - visual_media
+                - clickthrough_link
+                - from
+                - internal.tags.id
+                - internal.sent_by.id
+                - internal.sent_by.email
+                - internal.sent_by.first_name
+                - internal.sent_by.last_name
+                - pinterest.board_name
+                - is_boosted
+              metrics: >-
+                {{ config.get('post_metrics') or ['lifetime.impressions',
+                'lifetime.impressions_unique', 'lifetime.reactions',
+                'lifetime.likes', 'lifetime.comments_count',
+                'lifetime.shares_count', 'lifetime.post_shares_count',
+                'lifetime.video_views', 'lifetime.video_view_time',
+                'lifetime.post_content_clicks', 'lifetime.net_sentiment_score'] }}
+              sort:
+                - guid:asc
+              timezone: UTC
+              limit: 100
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        paginator:
+          $ref: "#/definitions/guid_paginator"
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/selected_profiles"
+              parent_key: customer_profile_id
+              partition_field: profile_id
+      incremental_sync:
+        # Lifetime metrics keep changing after a post is published: the
+        # lookback window re-reads recent posts.
+        $ref: "#/definitions/datetime_cursor"
+        step: P90D
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/post_analytics"
+
+    # --- messages ----------------------------------------------------------------
+
+    messages:
+      type: DeclarativeStream
+      name: messages
+      primary_key:
+        - group_id
+        - guid
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/messages"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters:
+                - "group_id.eq({{ stream_partition['group_id'] }})"
+                - "created_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+              fields:
+                - guid
+                - created_time
+                - customer_profile_id
+                - profile_guid
+                - network
+                - post_type
+                - post_category
+                - content_category
+                - text
+                - title
+                - perma_link
+                - inbox_permalink
+                - hashtags
+                - visual_media
+                - clickthrough_link
+                - from
+                - internal.tags.id
+                - internal.sent_by.id
+                - internal.sent_by.email
+                - internal.sent_by.first_name
+                - internal.sent_by.last_name
+                - activity_metadata
+                - case_id
+                - language_code
+                - publishing_post_id
+                - review_ratings
+                - facebook.video_tracking_info
+              sort:
+                - created_time:asc
+              timezone: UTC
+              limit: 100
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        paginator:
+          $ref: "#/definitions/next_cursor_paginator"
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/groups"
+              parent_key: group_id
+              partition_field: group_id
+      incremental_sync:
+        # Replies, tags and cases are added after a message arrives: the
+        # lookback window re-reads recent messages.
+        $ref: "#/definitions/datetime_cursor"
+        step: P7D
+      transformations:
+        - type: AddFields
+          fields:
+            - path:
+                - group_id
+              value: "{{ stream_partition['group_id'] }}"
+              value_type: integer
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/messages"
+
+    # --- listening ---------------------------------------------------------------
+
+    listening_messages:
+      type: DeclarativeStream
+      name: listening_messages
+      primary_key:
+        - topic_id
+        - guid
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/listening/topics/{{ stream_partition['topic_id'] }}/messages"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters:
+                - "created_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+              fields:
+                - guid
+                - created_time
+                - network
+                - content_category
+                - text
+                - title
+                - perma_link
+                - profile_guid
+                - from.guid
+                - from.name
+                - from.profile_picture
+                - from.screen_name
+                - from.profile_url
+                - from.followers_count
+                - hashtags
+                - visual_media
+                - sentiment
+                - sentiment_raw
+                - language
+                - location.city
+                - location.province
+                - location.country
+                - source.name
+                - source.url
+                - parent_message_id
+                - explicit_label
+                - explicit_probability
+                - mentions
+                - emoticons
+                - keywords
+                - related_words
+                - document.theme_ids
+              metrics:
+                - engagements
+                - likes
+                - replies
+                - shares_count
+                - quote_count
+                - reshare_count
+                - repost_count
+                - impressions
+              sort:
+                - created_time:asc
+              timezone: UTC
+              limit: 100
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        paginator:
+          $ref: "#/definitions/page_paginator"
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/selected_topics"
+              parent_key: id
+              partition_field: topic_id
+      incremental_sync:
+        # One day per request keeps each request under the 10,000 results cap.
+        $ref: "#/definitions/datetime_cursor"
+        step: P1D
+      transformations:
+        - type: AddFields
+          fields:
+            - path:
+                - topic_id
+              value: "{{ stream_partition['topic_id'] }}"
+              value_type: string
+        - type: CustomTransformation
+          class_name: source_declarative_manifest.components.FlattenListeningMetadata
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/listening_messages"
+
+    listening_metrics:
+      type: DeclarativeStream
+      name: listening_metrics
+      primary_key:
+        - topic_id
+        - date
+        - network
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/listening/topics/{{ stream_partition['topic_id'] }}/metrics"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters:
+                - "created_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+              metrics:
+                - messages_count
+                - engagements
+                - likes
+                - replies
+                - shares_count
+                - quote_count
+                - reshare_count
+                - repost_count
+                - impressions
+                - authors_count
+                - positive_sentiments_count
+                - neutral_sentiments_count
+                - negative_sentiments_count
+              dimensions:
+                - created_time.by(day)
+                - network
+              timezone: UTC
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        partition_router:
+          type: SubstreamPartitionRouter
+          parent_stream_configs:
+            - type: ParentStreamConfig
+              stream:
+                $ref: "#/definitions/streams/selected_topics"
+              parent_key: id
+              partition_field: topic_id
+      incremental_sync:
+        $ref: "#/definitions/date_cursor"
+        cursor_field: date
+        step: P30D
+      transformations:
+        - type: AddFields
+          fields:
+            - path:
+                - topic_id
+              value: "{{ stream_partition['topic_id'] }}"
+              value_type: string
+            - path:
+                - date
+              value: "{{ record['dimensions']['created_time'][:10] }}"
+              value_type: string
+            - path:
+                - network
+              value: "{{ record['dimensions'].get('network') }}"
+              value_type: string
+        - type: RemoveFields
+          field_pointers:
+            - - dimensions
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/listening_metrics"
+
+    # --- cases -------------------------------------------------------------------
+
+    cases:
+      type: DeclarativeStream
+      name: cases
+      primary_key:
+        - case_id
+      retriever:
+        type: SimpleRetriever
+        requester:
+          $ref: "#/definitions/post_requester"
+          url: "{{ (config.get('api_url') or 'https://api.sproutsocial.com').rstrip('/') }}/v1/{{ config['customer_id'] }}/cases/filter"
+          request_body:
+            type: RequestBodyJsonObject
+            value:
+              filters:
+                - "updated_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+              sort:
+                - updated_time:asc
+              # The cases endpoint defaults to America/Chicago.
+              timezone: UTC
+              limit: 100
+        record_selector:
+          $ref: "#/definitions/record_selector"
+        paginator:
+          $ref: "#/definitions/next_cursor_paginator"
+      incremental_sync:
+        # Date filters on cases are limited to one week per request.
+        $ref: "#/definitions/datetime_cursor"
+        cursor_field: updated_time
+        step: P7D
+      schema_loader:
+        type: InlineSchemaLoader
+        schema:
+          $ref: "#/schemas/cases"
+
+streams:
+  - $ref: "#/definitions/streams/clients"
+  - $ref: "#/definitions/streams/profiles"
+  - $ref: "#/definitions/streams/tags"
+  - $ref: "#/definitions/streams/groups"
+  - $ref: "#/definitions/streams/users"
+  - $ref: "#/definitions/streams/topics"
+  - $ref: "#/definitions/streams/teams"
+  - $ref: "#/definitions/streams/queues"
+  - $ref: "#/definitions/streams/profile_analytics"
+  - $ref: "#/definitions/streams/post_analytics"
+  - $ref: "#/definitions/streams/messages"
+  - $ref: "#/definitions/streams/listening_messages"
+  - $ref: "#/definitions/streams/listening_metrics"
+  - $ref: "#/definitions/streams/cases"
+
+spec:
+  type: Spec
+  documentation_url: https://docs.airbyte.com/integrations/sources/sprout-social
+  connection_specification:
+    $schema: http://json-schema.org/draft-07/schema#
+    title: Sprout Social Spec
+    type: object
+    required:
+      - customer_id
+      - credentials
+      - start_date
+    properties:
+      customer_id:
+        type: integer
+        title: Customer ID
+        description: >-
+          Your Sprout Social customer ID. It is returned by the
+          GET /v1/metadata/client endpoint, and synced by the clients stream.
+        examples:
+          - 1234567
+        order: 0
+      credentials:
+        type: object
+        title: Authentication
+        order: 1
+        oneOf:
+          - type: object
+            title: API Token
+            required:
+              - auth_type
+              - api_token
+            properties:
+              auth_type:
+                type: string
+                const: api_token
+                order: 0
+              api_token:
+                type: string
+                title: API Token
+                description: >-
+                  An API token created in Sprout under Settings > Global
+                  Features > API > API Token Management.
+                airbyte_secret: true
+                order: 1
+          - type: object
+            title: OAuth 2.0 (machine-to-machine)
+            required:
+              - auth_type
+              - client_id
+              - client_secret
+            properties:
+              auth_type:
+                type: string
+                const: oauth2
+                order: 0
+              client_id:
+                type: string
+                title: Client ID
+                description: >-
+                  Client ID of a machine-to-machine OAuth client, created in
+                  Sprout under Settings > Global Features > API > OAuth Client
+                  Management.
+                airbyte_secret: true
+                order: 1
+              client_secret:
+                type: string
+                title: Client Secret
+                description: Client secret of the OAuth client.
+                airbyte_secret: true
+                order: 2
+      start_date:
+        type: string
+        title: Start Date
+        description: >-
+          Data from this date (UTC) on is synced by the incremental streams.
+        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+        format: date
+        examples:
+          - "2025-01-01"
+        order: 2
+      lookback_days:
+        type: integer
+        title: Lookback Window (days)
+        description: >-
+          Each incremental sync re-reads this many days before the last synced
+          record, to pick up post metrics that are still growing, replies,
+          tags and case updates.
+        minimum: 0
+        maximum: 60
+        default: 7
+        order: 3
+      profile_ids:
+        type: array
+        title: Profile IDs
+        description: >-
+          customer_profile_id of the profiles to read analytics for. Leave
+          empty to read every profile of the customer.
+        items:
+          type: integer
+        uniqueItems: true
+        order: 4
+      topic_ids:
+        type: array
+        title: Listening Topic IDs
+        description: >-
+          IDs of the Listening topics to read. Leave empty to read every
+          topic.
+        items:
+          type: string
+        uniqueItems: true
+        order: 5
+      profile_metrics:
+        type: array
+        title: Profile Metrics
+        description: >-
+          Metrics of the profile_analytics stream. Leave empty for a default
+          set covering most networks. Metrics a network doesn't have are left
+          out of its records. See the per-network metrics in the <a
+          href="https://api.sproutsocial.com/docs/#metrics-and-fields">Sprout
+          API docs</a>.
+        items:
+          type: string
+        uniqueItems: true
+        examples:
+          - - impressions
+            - reactions
+            - followers_gained
+        order: 6
+      post_metrics:
+        type: array
+        title: Post Metrics
+        description: >-
+          Lifetime metrics of the post_analytics stream (lifetime.*). Leave
+          empty for a default set covering most networks.
+        items:
+          type: string
+        uniqueItems: true
+        examples:
+          - - lifetime.impressions
+            - lifetime.reactions
+        order: 7
+      api_url:
+        type: string
+        title: API URL
+        description: Base URL of the Sprout Social API. Only change it for testing.
+        default: https://api.sproutsocial.com
+        airbyte_hidden: true
+        order: 8
+      token_url:
+        type: string
+        title: OAuth Token URL
+        description: OAuth token endpoint. Only change it for testing.
+        default: https://identity.sproutsocial.com/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token
+        airbyte_hidden: true
+        order: 9
+    additionalProperties: true
+
+metadata:
+  autoImportSchema:
+    clients: false
+    profiles: false
+    tags: false
+    groups: false
+    users: false
+    topics: false
+    teams: false
+    queues: false
+    profile_analytics: false
+    post_analytics: false
+    messages: false
+    listening_messages: false
+    listening_metrics: false
+    cases: false
+
+schemas:
+  nullable_string:
+    type:
+      - string
+      - "null"
+  nullable_integer:
+    type:
+      - integer
+      - "null"
+  nullable_number:
+    type:
+      - number
+      - "null"
+  nullable_boolean:
+    type:
+      - boolean
+      - "null"
+  string_list:
+    type:
+      - array
+      - "null"
+    items:
+      type:
+        - string
+        - "null"
+  integer_list:
+    type:
+      - array
+      - "null"
+    items:
+      type:
+        - integer
+        - "null"
+  author:
+    type:
+      - object
+      - "null"
+    description: The profile that published the message.
+    additionalProperties: true
+    properties:
+      guid:
+        $ref: "#/schemas/nullable_string"
+      name:
+        $ref: "#/schemas/nullable_string"
+      profile_picture:
+        $ref: "#/schemas/nullable_string"
+      screen_name:
+        $ref: "#/schemas/nullable_string"
+      profile_url:
+        $ref: "#/schemas/nullable_string"
+      followers_count:
+        $ref: "#/schemas/nullable_integer"
+  visual_media:
+    type:
+      - array
+      - "null"
+    description: Photos and videos of the message.
+    items:
+      type:
+        - object
+        - "null"
+      additionalProperties: true
+      properties:
+        media_url:
+          $ref: "#/schemas/nullable_string"
+        media_type:
+          $ref: "#/schemas/nullable_string"
+  internal:
+    type:
+      - object
+      - "null"
+    description: Sprout data about the message - tags and the team member that sent it.
+    additionalProperties: true
+    properties:
+      tags:
+        type:
+          - array
+          - "null"
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            id:
+              $ref: "#/schemas/nullable_integer"
+      sent_by:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          id:
+            $ref: "#/schemas/nullable_integer"
+          email:
+            $ref: "#/schemas/nullable_string"
+          first_name:
+            $ref: "#/schemas/nullable_string"
+          last_name:
+            $ref: "#/schemas/nullable_string"
+  clickthrough_link:
+    type:
+      - object
+      - "null"
+    additionalProperties: true
+    properties:
+      name:
+        $ref: "#/schemas/nullable_string"
+      long:
+        $ref: "#/schemas/nullable_string"
+      short:
+        $ref: "#/schemas/nullable_string"
+  metrics:
+    type:
+      - object
+      - "null"
+    description: >-
+      Requested metrics, keyed by metric name. Metrics a network doesn't have
+      are absent. Breakdown metrics (by country, post type...) are objects.
+    additionalProperties: true
+
+  clients:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      customer_id:
+        type: integer
+      name:
+        $ref: "#/schemas/nullable_string"
+  profiles:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      customer_profile_id:
+        type: integer
+        description: ID Sprout uses for the profile.
+      network_type:
+        $ref: "#/schemas/nullable_string"
+      name:
+        $ref: "#/schemas/nullable_string"
+      native_name:
+        $ref: "#/schemas/nullable_string"
+      native_id:
+        $ref: "#/schemas/nullable_string"
+      groups:
+        $ref: "#/schemas/integer_list"
+      network_metadata:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          store_code:
+            $ref: "#/schemas/nullable_string"
+          address:
+            $ref: "#/schemas/nullable_string"
+  tags:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      tag_id:
+        type: integer
+      any_group:
+        $ref: "#/schemas/nullable_boolean"
+      active:
+        $ref: "#/schemas/nullable_boolean"
+      text:
+        $ref: "#/schemas/nullable_string"
+      type:
+        $ref: "#/schemas/nullable_string"
+      groups:
+        $ref: "#/schemas/integer_list"
+  groups:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      group_id:
+        type: integer
+      name:
+        $ref: "#/schemas/nullable_string"
+  users:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      id:
+        type: integer
+      name:
+        $ref: "#/schemas/nullable_string"
+      email:
+        $ref: "#/schemas/nullable_string"
+  topics:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      id:
+        type: string
+      name:
+        $ref: "#/schemas/nullable_string"
+      description:
+        $ref: "#/schemas/nullable_string"
+      topic_type:
+        $ref: "#/schemas/nullable_string"
+      group_id:
+        $ref: "#/schemas/nullable_integer"
+      theme_groups:
+        type:
+          - array
+          - "null"
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            name:
+              $ref: "#/schemas/nullable_string"
+            themes:
+              type:
+                - array
+                - "null"
+              items:
+                type:
+                  - object
+                  - "null"
+                additionalProperties: true
+                properties:
+                  id:
+                    $ref: "#/schemas/nullable_string"
+                  name:
+                    $ref: "#/schemas/nullable_string"
+      availability_time:
+        description: >-
+          How far back data is available for the topic. The docs list an ISO
+          datetime, their example an epoch in milliseconds.
+        type:
+          - string
+          - integer
+          - "null"
+  teams:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      id:
+        type: string
+      name:
+        $ref: "#/schemas/nullable_string"
+      description:
+        $ref: "#/schemas/nullable_string"
+  queues:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      id:
+        type: string
+      name:
+        $ref: "#/schemas/nullable_string"
+      description:
+        $ref: "#/schemas/nullable_string"
+      associated_teams:
+        $ref: "#/schemas/string_list"
+
+  profile_analytics:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      customer_profile_id:
+        type: integer
+      reporting_period:
+        type: string
+        format: date
+        description: Day of the metrics, in the time zone the network uses for daily activity.
+      metrics:
+        $ref: "#/schemas/metrics"
+
+  post_analytics:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      guid:
+        type: string
+      created_time:
+        type: string
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      customer_profile_id:
+        $ref: "#/schemas/nullable_integer"
+      profile_guid:
+        $ref: "#/schemas/nullable_string"
+      network:
+        $ref: "#/schemas/nullable_string"
+      post_type:
+        $ref: "#/schemas/nullable_string"
+      post_category:
+        $ref: "#/schemas/nullable_string"
+      content_category:
+        $ref: "#/schemas/nullable_string"
+      text:
+        $ref: "#/schemas/nullable_string"
+      title:
+        $ref: "#/schemas/nullable_string"
+      perma_link:
+        $ref: "#/schemas/nullable_string"
+      hashtags:
+        $ref: "#/schemas/string_list"
+      visual_media:
+        $ref: "#/schemas/visual_media"
+      clickthrough_link:
+        $ref: "#/schemas/clickthrough_link"
+      from:
+        $ref: "#/schemas/author"
+      internal:
+        $ref: "#/schemas/internal"
+      pinterest:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          board_name:
+            $ref: "#/schemas/nullable_string"
+      is_boosted:
+        $ref: "#/schemas/nullable_boolean"
+      metrics:
+        $ref: "#/schemas/metrics"
+
+  messages:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      group_id:
+        type: integer
+        description: Group whose Smart Inbox the message was read from.
+      guid:
+        type: string
+      created_time:
+        type: string
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      customer_profile_id:
+        $ref: "#/schemas/nullable_integer"
+      profile_guid:
+        $ref: "#/schemas/nullable_string"
+      network:
+        $ref: "#/schemas/nullable_string"
+      post_type:
+        $ref: "#/schemas/nullable_string"
+      post_category:
+        $ref: "#/schemas/nullable_string"
+      content_category:
+        $ref: "#/schemas/nullable_string"
+      text:
+        $ref: "#/schemas/nullable_string"
+      title:
+        $ref: "#/schemas/nullable_string"
+      perma_link:
+        $ref: "#/schemas/nullable_string"
+      inbox_permalink:
+        $ref: "#/schemas/nullable_string"
+      hashtags:
+        $ref: "#/schemas/string_list"
+      visual_media:
+        $ref: "#/schemas/visual_media"
+      clickthrough_link:
+        $ref: "#/schemas/clickthrough_link"
+      from:
+        $ref: "#/schemas/author"
+      internal:
+        $ref: "#/schemas/internal"
+      activity_metadata:
+        type:
+          - array
+          - "null"
+        description: The first of each Sprout action (reply, tag, like, complete) on the message.
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+      case_id:
+        $ref: "#/schemas/nullable_string"
+      language_code:
+        $ref: "#/schemas/nullable_string"
+      publishing_post_id:
+        $ref: "#/schemas/nullable_integer"
+      review_ratings:
+        type:
+          - array
+          - "null"
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            value:
+              $ref: "#/schemas/nullable_number"
+            scale:
+              $ref: "#/schemas/nullable_number"
+      facebook:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          video_tracking_info:
+            type:
+              - array
+              - "null"
+            items:
+              type:
+                - object
+                - "null"
+              additionalProperties: true
+
+  listening_messages:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      topic_id:
+        type: string
+      guid:
+        type: string
+      created_time:
+        type: string
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      network:
+        $ref: "#/schemas/nullable_string"
+      content_category:
+        $ref: "#/schemas/nullable_string"
+      text:
+        $ref: "#/schemas/nullable_string"
+      title:
+        $ref: "#/schemas/nullable_string"
+      perma_link:
+        $ref: "#/schemas/nullable_string"
+      profile_guid:
+        $ref: "#/schemas/nullable_string"
+      from:
+        $ref: "#/schemas/author"
+      hashtags:
+        $ref: "#/schemas/string_list"
+      visual_media:
+        $ref: "#/schemas/visual_media"
+      sentiment:
+        $ref: "#/schemas/nullable_string"
+      sentiment_raw:
+        $ref: "#/schemas/nullable_number"
+      language:
+        $ref: "#/schemas/nullable_string"
+      location:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          city:
+            $ref: "#/schemas/nullable_string"
+          province:
+            $ref: "#/schemas/nullable_string"
+          country:
+            $ref: "#/schemas/nullable_string"
+      source:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          name:
+            $ref: "#/schemas/nullable_string"
+          url:
+            $ref: "#/schemas/nullable_string"
+      parent_message_id:
+        $ref: "#/schemas/nullable_string"
+      explicit_label:
+        type:
+          - boolean
+          - string
+          - "null"
+      explicit_probability:
+        $ref: "#/schemas/nullable_number"
+      mentions:
+        $ref: "#/schemas/string_list"
+      emoticons:
+        $ref: "#/schemas/string_list"
+      keywords:
+        $ref: "#/schemas/string_list"
+      related_words:
+        $ref: "#/schemas/string_list"
+      document:
+        type:
+          - object
+          - "null"
+        additionalProperties: true
+        properties:
+          theme_ids:
+            $ref: "#/schemas/string_list"
+      metrics:
+        $ref: "#/schemas/metrics"
+
+  listening_metrics:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      topic_id:
+        type: string
+      date:
+        type: string
+        format: date
+        description: Day (UTC) the metrics are aggregated over.
+      network:
+        $ref: "#/schemas/nullable_string"
+      metrics:
+        $ref: "#/schemas/metrics"
+
+  cases:
+    $schema: http://json-schema.org/draft-07/schema#
+    type: object
+    additionalProperties: true
+    properties:
+      case_id:
+        type: string
+      type:
+        $ref: "#/schemas/nullable_string"
+      group_id:
+        $ref: "#/schemas/nullable_string"
+      priority:
+        $ref: "#/schemas/nullable_string"
+      status:
+        $ref: "#/schemas/nullable_string"
+      messages:
+        type:
+          - array
+          - "null"
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            guid:
+              $ref: "#/schemas/nullable_string"
+            msg_created_date:
+              $ref: "#/schemas/nullable_string"
+            case_message_direction:
+              $ref: "#/schemas/nullable_string"
+            is_anchor:
+              $ref: "#/schemas/nullable_boolean"
+      created_by:
+        $ref: "#/schemas/nullable_string"
+      created_time:
+        type:
+          - string
+          - "null"
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      updated_time:
+        type: string
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      last_closed_time:
+        type:
+          - string
+          - "null"
+        format: date-time
+        airbyte_type: timestamp_with_timezone
+      queue_id:
+        $ref: "#/schemas/nullable_string"
+      assigned_to:
+        $ref: "#/schemas/string_list"
+      assigned_by:
+        $ref: "#/schemas/nullable_string"
+      tags:
+        type:
+          - array
+          - "null"
+        items:
+          type:
+            - object
+            - "null"
+          additionalProperties: true
+          properties:
+            tag_id:
+              $ref: "#/schemas/nullable_integer"
+            updated_by:
+              $ref: "#/schemas/nullable_string"
+            updated_time:
+              $ref: "#/schemas/nullable_string"

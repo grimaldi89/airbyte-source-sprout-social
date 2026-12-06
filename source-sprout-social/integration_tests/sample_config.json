@@ -1,0 +1,9 @@
+{
+  "customer_id": 1234567,
+  "credentials": {
+    "auth_type": "api_token",
+    "api_token": "<your Sprout Social API token>"
+  },
+  "start_date": "2026-11-01",
+  "lookback_days": 7
+}
