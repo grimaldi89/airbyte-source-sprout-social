@@ -1,0 +1,26 @@
+[project]
+name = "sprout-mock"
+version = "0.1.0"
+description = "Mock of the Sprout Social API, built from its public docs, for testing source-sprout-social"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+sprout-mock = "sprout_mock.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sprout_mock*"]
+
+[tool.setuptools.package-data]
+sprout_mock = ["metrics.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
