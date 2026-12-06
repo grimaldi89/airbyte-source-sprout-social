@@ -1,0 +1,18 @@
+name: Pull request events
+
+# Starts the Branch policy workflow (branch-policy.yml) through workflow_run
+# whenever a pull request is opened, updated, or retargeted to another base
+# branch. It runs no code from the pull request and has no permissions.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Pull request event
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Pull request event received"
