@@ -185,9 +185,15 @@ def test_metadata_with_oauth(mock):
 
 def test_profile_analytics(mock):
     output = run_read(config_for(mock, start_date=days_ago(9)), "profile_analytics")
+    assert not output.errors
     rows = records(output, "profile_analytics")
-    profiles = [p["customer_profile_id"] for p in mock.state.dataset.profiles()]
+    # Bluesky (2000009) and Google My Business (2000010) have no profile analytics: the API
+    # answers 400 "Customer Profiles not a supported type", and the connector skips them.
+    profiles = [p["customer_profile_id"] for p in mock.state.dataset.profiles()][:-2]
     assert Counter(r["customer_profile_id"] for r in rows) == {p: 10 for p in profiles}
+    skipped = sorted(m.log.message for m in output.logs if "not a supported type" in m.log.message)
+    assert skipped == [f"Skipping a profile the analytics endpoints don't support: "
+                       f"Customer Profiles not a supported type: [{p}]" for p in (2000009, 2000010)]
     assert {r["reporting_period"] for r in rows} == {days_ago(d) for d in range(10)}
     assert all(set(r) == {"customer_profile_id", "reporting_period", "metrics"} for r in rows)
     fb = next(r for r in rows if r["customer_profile_id"] == FB)
@@ -246,6 +252,14 @@ def test_post_analytics_guid_cursor(busy):
     assert sum(1 for c in cursors if c) >= 3  # it paged
     # Each window starts without a guid filter.
     assert sum(1 for c in cursors if not c) == len({window(e["body"]["filters"][1]) for e in calls})
+
+
+def test_post_analytics_skips_unsupported_profiles(mock):
+    output = run_read(config_for(mock, start_date=days_ago(9)), "post_analytics")
+    assert not output.errors
+    rows = records(output, "post_analytics")
+    assert 2000010 not in {r["customer_profile_id"] for r in rows}
+    assert {r["customer_profile_id"] for r in rows} >= {FB, 2000009}
 
 
 def test_post_analytics_fields_and_metrics(mock):

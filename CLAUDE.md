@@ -61,7 +61,8 @@ To do:
 - The OAuth token response isn't documented. The mock assumes standard `access_token`, `token_type` and `expires_in`.
 - Default timezone isn't documented for messages and analytics; the mock assumes UTC (cases: America/Chicago, as documented). Post limit max isn't documented; assumed 100.
 - Metrics not available for a profile's network are omitted. An unknown metric returns 400.
-- GMB data is limited to the last 30 days.
+- GMB data is limited to the last 30 days (messages).
+- Analytics on a profile of an unsupported network: the live API answers 400 "Customer Profiles not a supported type: [<id>]" (seen by the owner on post_analytics). The connector IGNOREs that 400 (one profile per request, so the profile is skipped with a log line). The mock rejects networks without a metrics table in the docs: GMB for both endpoints, Bluesky for profile analytics.
 - No X data and no Reddit message-level data in Listening (Reddit still counts in topic metrics).
 - Listening messages need a `network` or `profile` filter (not in the docs; the live API returned "Listening Messages requests must have a network or a profile filter", seen by the owner). The connector sends `network.eq(...)` from the `listening_networks` config (default FACEBOOK, INSTAGRAM, YOUTUBE, LINKEDIN, TUMBLR, WWW, TIKTOK, BLUESKY, the values the docs' examples use) on both Listening streams; the mock enforces it on messages.
 - Posts/messages return only the requested fields (guid only when `fields` is omitted); listening messages always include guid, as in the example. Topic metric dimension values are lowercase (the docs' examples disagree).

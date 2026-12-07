@@ -66,6 +66,16 @@ definitions:
         action: RETRY
         http_codes:
           - 202
+      # The analytics endpoints reject profiles of a network they don't cover
+      # with a 400 "Customer Profiles not a supported type: [<id>]". Each
+      # analytics request has one profile, so that profile is skipped.
+      - type: HttpResponseFilter
+        action: IGNORE
+        predicate: >-
+          {{ response is mapping and 'not a supported type' in (response.get('error') or '') }}
+        error_message: >-
+          Skipping a profile the analytics endpoints don't support: {{
+          response.get('error') }}
       - type: HttpResponseFilter
         action: FAIL
         failure_type: config_error
