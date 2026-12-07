@@ -310,13 +310,15 @@ def test_listening_messages(busy):
 
 
 def test_listening_metrics(mock):
-    output = run_read(config_for(mock, start_date=days_ago(5)), "listening_metrics")
+    # 21 days x 8 networks per topic: more rows than the API's default limit of 50 per
+    # response, so the windows must be short enough (5 days) to lose none.
+    output = run_read(config_for(mock, start_date=days_ago(20)), "listening_metrics")
     rows = records(output, "listening_metrics")
     assert {r["topic_id"] for r in rows} == {"81391723128379", "81391723128380"}
-    assert {r["date"] for r in rows} == {days_ago(d) for d in range(6)}
+    assert {r["date"] for r in rows} == {days_ago(d) for d in range(21)}
     keys = [(r["topic_id"], r["date"], r["network"]) for r in rows]
     assert len(keys) == len(set(keys))
-    start = datetime.fromisoformat(days_ago(5)).replace(tzinfo=timezone.utc)
+    start = datetime.fromisoformat(days_ago(20)).replace(tzinfo=timezone.utc)
     messages = mock.state.dataset.listening(TOPIC, start, NOW + timedelta(seconds=1))
     # REDDIT isn't in the default network filter.
     assert sum(r["metrics"]["messages_count"] for r in rows if r["topic_id"] == TOPIC) == len(

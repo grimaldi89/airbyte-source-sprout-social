@@ -4,7 +4,7 @@
 
 An [Airbyte](https://airbyte.com) source connector for the [Sprout Social API](https://api.sproutsocial.com/docs/). It syncs your Sprout customer metadata, daily analytics of your owned social profiles, lifetime analytics of your posts, Smart Inbox messages, Listening topic messages and metrics, and cases.
 
-> **Status:** alpha (`0.0.3`). The connector isn't in the Airbyte connector catalog yet. This repository uses the same folder layout as the [Airbyte monorepo](https://github.com/airbytehq/airbyte) so it can be submitted there.
+> **Status:** alpha (`0.0.4`). The connector isn't in the Airbyte connector catalog yet. This repository uses the same folder layout as the [Airbyte monorepo](https://github.com/airbytehq/airbyte) so it can be submitted there.
 
 > **Tested against a mock, not the real API.** The connector was built without a Sprout Social account. Every test (unit tests, CI and the end-to-end test on a real Airbyte) runs against [a mock server](mock_server/) built from the public API docs. See [Testing without an API key](#testing-without-an-api-key).
 
@@ -42,10 +42,10 @@ See the [connector documentation](docs/integrations/sources/sprout-social.md) fo
 Once released, a prebuilt image (linux/amd64 and linux/arm64) is published to the GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/grimaldi89/source-sprout-social:0.0.3
+docker pull ghcr.io/grimaldi89/source-sprout-social:0.0.4
 ```
 
-To use it in a self-managed Airbyte instance, add it as a custom Docker connector (**Settings → Sources → New connector → Add a new Docker connector**) with the image `ghcr.io/grimaldi89/source-sprout-social` and the tag `0.0.3`.
+To use it in a self-managed Airbyte instance, add it as a custom Docker connector (**Settings → Sources → New connector → Add a new Docker connector**) with the image `ghcr.io/grimaldi89/source-sprout-social` and the tag `0.0.4`.
 
 ## Testing without an API key
 

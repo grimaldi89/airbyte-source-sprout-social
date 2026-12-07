@@ -42,6 +42,8 @@ SERVER_VERSION = "1.1.3018"
 OAUTH_TOKEN_PATH = "/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token"
 RESULT_CAP = 10_000
 GMB_DAYS = 30
+POSTS_PER_RESPONSE = 50
+TOPIC_METRICS_DEFAULT_LIMIT = 50
 
 
 class ApiError(Exception):
@@ -497,7 +499,10 @@ class SproutApi:
             raise bad_request(f"Invalid metrics: {', '.join(unknown)}")
         tree = field_tree(body["fields"], allowed_fields, shorthand={"internal": ["internal.tags.id", "internal.sent_by.id"]}) \
             if "fields" in body else {"guid": {}}
-        limit = get_int(body, "limit", 50, 1, 100)  # max not documented: assumed 100
+        # The docs give limit as an option, with 100 as example value, but also say "pagination
+        # is based on 50 messages per response": the mock accepts up to 100 and returns at most
+        # 50 posts per response, so clients can't take a short page for the last one.
+        limit = min(get_int(body, "limit", 50, 1, 100), POSTS_PER_RESPONSE)
         sort = get_sort(body, {"created_time", "guid"}, "created_time:desc")
         cursor = self._guid_cursor(groups, sort, body)
 
@@ -709,7 +714,8 @@ class SproutApi:
             raise bad_request(f"Invalid dimensions: {', '.join(bad)}")
         if "page" in body or "page_cursor" in body:
             raise bad_request("The metrics endpoint doesn't support paging")
-        limit = get_int(body, "limit", RESULT_CAP, 1, RESULT_CAP)
+        # The docs don't give the default; other clients say 50. Rows past it are dropped.
+        limit = get_int(body, "limit", TOPIC_METRICS_DEFAULT_LIMIT, 1, RESULT_CAP)
         _, records = self._listening_records(topic_id, body, tz)
 
         def key_of(record: dict) -> tuple:
