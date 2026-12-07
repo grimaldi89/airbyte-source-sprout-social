@@ -227,7 +227,7 @@ The API allows 60 requests per minute, refilled at one per second. The manifest'
 | Fields of posts and messages | Only `guid` when `fields` is omitted | Only requested fields | Requests every field |
 | Guid range "on a metrics request" | A 400 | Applies to topic metrics, not to post analytics with metrics | Uses the guid cursor with metrics |
 
-The mock also follows the docs' network limitations: Google My Business data covers the last 30 days only, Listening has no X data and no Reddit messages (Reddit still counts in topic metrics).
+The mock also follows the docs' network limitations: Google My Business data covers the last 30 days only, Listening has no X data and no Reddit messages (Reddit still counts in topic metrics). Like the live API, it rejects Listening message requests without a `network` or `profile` filter; the docs don't say so, but the live API returned that error.
 
 ## Security
 
