@@ -121,6 +121,7 @@ A few points of the Sprout API docs are ambiguous. The connector handles both re
 
 | Version | Date       | Pull Request | Subject         |
 | :------ | :--------- | :----------- | :-------------- |
-| 0.0.1   | 2026-12-06 | TBD          | Initial release |
+| 0.0.2   | 2026-12-07 | [3](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/3) | Send a network filter on Listening requests, add the Listening Networks option |
+| 0.0.1   | 2026-12-06 | [1](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/1) | Initial release |
 
 </details>
