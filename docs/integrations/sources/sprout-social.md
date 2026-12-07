@@ -22,7 +22,7 @@ This source syncs data from the [Sprout Social API](https://api.sproutsocial.com
    - **Profile IDs**: the `customer_profile_id`s to read analytics for. Empty means every profile.
    - **Listening Topic IDs**: the topics to read. Empty means every topic.
    - **Profile Metrics** and **Post Metrics**: the metrics of `profile_analytics` and `post_analytics`. Empty means a default set that covers most networks (listed below).
-   - **Listening Networks**: the networks of `listening_messages` and `listening_metrics`. Empty means `FACEBOOK`, `INSTAGRAM`, `YOUTUBE`, `LINKEDIN`, `TUMBLR`, `WWW`, `TIKTOK` and `BLUESKY`. Add `REDDIT` to count Reddit in `listening_metrics`.
+   - **Listening Networks**: the networks of `listening_messages` and `listening_metrics`. Empty means `FACEBOOK`, `INSTAGRAM`, `YOUTUBE`, `LINKEDIN`, `TUMBLR`, `WWW`, `TIKTOK` and `BLUESKY`. Add `REDDIT` to count Reddit in `listening_metrics`. At most 10 networks.
 6. Click **Set up source**.
 
 ## Supported sync modes
@@ -50,7 +50,7 @@ For the incremental streams, use **Incremental | Append + Deduped**: the lookbac
 | `post_analytics` | `POST /v1/{customer}/analytics/posts` | `guid` | `created_time` | profile × 90 days, plus pages |
 | `messages` | `POST /v1/{customer}/messages` | `group_id`, `guid` | `created_time` | group × 7 days, plus pages |
 | `listening_messages` | `POST .../listening/topics/{topic}/messages` | `topic_id`, `guid` | `created_time` | topic × day, plus pages |
-| `listening_metrics` | `POST .../listening/topics/{topic}/metrics` | `topic_id`, `date`, `network` | `date` | topic × 30 days |
+| `listening_metrics` | `POST .../listening/topics/{topic}/metrics` | `topic_id`, `date`, `network` | `date` | topic × 5 days |
 | `cases` | `POST /v1/{customer}/cases/filter` | `case_id` | `updated_time` | 7 days, plus pages |
 
 ### Record shapes
@@ -122,6 +122,7 @@ A few points of the Sprout API docs are ambiguous. The connector handles both re
 
 | Version | Date       | Pull Request | Subject         |
 | :------ | :--------- | :----------- | :-------------- |
+| 0.0.4   | 2026-12-07 | [7](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/7) | Read listening_metrics in 5-day windows, page post_analytics until an empty page |
 | 0.0.3   | 2026-12-07 | [5](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/5) | Skip profiles the analytics endpoints don't support |
 | 0.0.2   | 2026-12-07 | [3](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/3) | Send a network filter on Listening requests, add the Listening Networks option |
 | 0.0.1   | 2026-12-06 | [1](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/1) | Initial release |

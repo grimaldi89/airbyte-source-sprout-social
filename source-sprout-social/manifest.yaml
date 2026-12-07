@@ -158,13 +158,15 @@ definitions:
 
   # Analytics endpoints cap results at 10,000; the docs' workaround is a guid
   # cursor: sort by guid and filter guid.gt(<last guid>) until a page is empty.
-  # The filter is added by the request body, from next_page_token.
+  # The filter is added by the request body, from next_page_token. A short
+  # page isn't the end: the docs also say posts come 50 per response, so a
+  # page can hold fewer than the requested limit with more posts after it.
   guid_paginator:
     type: DefaultPaginator
     pagination_strategy:
       type: CursorPagination
       cursor_value: "{{ last_record['guid'] }}"
-      stop_condition: "{{ not last_record or last_page_size < 100 }}"
+      stop_condition: "{{ not last_record }}"
 
   datetime_cursor:
     type: DatetimeBasedCursor
@@ -745,7 +747,10 @@ definitions:
       incremental_sync:
         $ref: "#/definitions/date_cursor"
         cursor_field: date
-        step: P30D
+        # One row per day and network. The response length is set by `limit`,
+        # whose default isn't documented (other clients say 50), so a window
+        # stays at or under 50 rows: 5 days x up to 10 networks.
+        step: P5D
       transformations:
         - type: AddFields
           fields:
@@ -970,10 +975,11 @@ spec:
           sent as a network.eq() filter, which the API requires. Leave empty
           for FACEBOOK, INSTAGRAM, YOUTUBE, LINKEDIN, TUMBLR, WWW, TIKTOK and
           BLUESKY. Sprout doesn't provide X data in Listening, nor Reddit
-          message-level data.
+          message-level data. At most 10.
         items:
           type: string
         uniqueItems: true
+        maxItems: 10
         examples:
           - - INSTAGRAM
             - TIKTOK
