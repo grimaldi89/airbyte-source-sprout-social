@@ -62,7 +62,7 @@ Both send `Authorization: Bearer <token>`, as the API expects. The token endpoin
 | `post_analytics` | `POST /analytics/posts` | profile | 90 days | guid cursor |
 | `messages` | `POST /messages` | group | 7 days | next_cursor |
 | `listening_messages` | `POST /listening/topics/{id}/messages` | topic | 1 day | page |
-| `listening_metrics` | `POST /listening/topics/{id}/metrics` | topic | 30 days | none |
+| `listening_metrics` | `POST /listening/topics/{id}/metrics` | topic | 5 days | none |
 | `cases` | `POST /cases/filter` | | 7 days | next_cursor |
 
 ### Partitions
@@ -103,7 +103,8 @@ Each incremental stream uses a `DatetimeBasedCursor` whose `step` keeps every re
 | `cases` | date filters: at most one week | 7 days |
 | `listening_messages` | 10,000 results per query, page paging only | 1 day |
 | `post_analytics` | 10,000 results per query, but paged with the guid cursor | 90 days |
-| `messages`, `listening_metrics` | none documented | 7 and 30 days |
+| `listening_metrics` | `limit` rows per response, default not documented (other clients say 50): one row per day and network | 5 days (at most 10 networks) |
+| `messages` | none documented | 7 days |
 
 ### Paging
 
@@ -113,7 +114,7 @@ The API has three paging schemes, each a `DefaultPaginator` with a `CursorPagina
 | :----- | :------ | :----------- | :--------- |
 | Page | profile analytics, listening messages | `page: current_page + 1` in the body | `current_page >= total_pages`, or a short page if `total_pages` is missing (the listening example omits it). Asking for a page past `total_pages` is a 400, so the connector never does. |
 | `next_cursor` | messages, cases | `page_cursor: paging.next_cursor` in the body | the response has no `paging` |
-| guid cursor | post analytics | adds `guid.gt(<last guid>)` to the filters, with `sort: ["guid:asc"]` and no `page` | a page has fewer than 100 records |
+| guid cursor | post analytics | adds `guid.gt(<last guid>)` to the filters, with `sort: ["guid:asc"]` and no `page` | a page is empty, as the docs say. A short page isn't the end: the docs also say posts come 50 per response, whatever the `limit`. |
 
 The guid cursor is the docs' workaround for the 10,000 results cap of the analytics endpoints. The paginator has no `page_token_option`: the request body template reads `next_page_token` and appends the filter itself.
 
@@ -131,10 +132,12 @@ sequenceDiagram
   W->>R: filters: profile, created_time.in(window)
   R->>B: acquire (58/min)
   R->>API: POST /analytics/posts, sort guid:asc
-  API-->>E: 100 posts
+  API-->>E: 50 posts
   E-->>R: last guid = fb:..._2026110301
   R->>API: + guid.gt(fb:..._2026110301)
-  API-->>E: 37 posts (short page: done)
+  API-->>E: 37 posts
+  R->>API: + guid.gt(fb:..._2026112714)
+  API-->>E: no posts (done)
   W->>R: window 2
   Note over E: 429 → wait and retry, 202 / 5xx → retry,<br/>400 / 401 / 403 → config_error
 ```
@@ -146,7 +149,7 @@ A sync makes about:
 - 8 requests for the metadata streams, plus 2 for the hidden parents;
 - per profile: one `profile_analytics` request per year and one `post_analytics` request per 90 days and per 100 posts;
 - per group: one `messages` request per week and per 100 messages;
-- per topic: one `listening_messages` request per day and per 100 messages, and one `listening_metrics` request per 30 days;
+- per topic: one `listening_messages` request per day and per 100 messages, and one `listening_metrics` request per 5 days;
 - one `cases` request per week and per 100 cases.
 
 At 58 requests per minute, a daily incremental sync of 10 profiles, 2 groups and 2 topics takes about a minute; a first sync of a year of history takes tens of minutes, mostly for Listening messages.
@@ -223,7 +226,8 @@ The API allows 60 requests per minute, refilled at one per second. The manifest'
 | Case `type` | Lowercase in the example, uppercase in the filters | Lowercase values, case-insensitive filters | Passes it through |
 | OAuth token response | Not documented | `access_token`, `token_type`, `expires_in` | Reads `access_token` and `expires_in` |
 | Default timezone | America/Chicago for cases, not documented elsewhere | UTC except cases | Always sends `UTC` |
-| Post analytics `limit` maximum | Not documented | 100 | 100 |
+| Post analytics page size | `limit` takes values like 100, but "pagination is based on 50 messages per response" | Accepts up to 100, returns at most 50 | Sends 100, stops only on an empty page |
+| Topic metrics `limit` default | Not documented (other clients say 50) | 50: extra rows are dropped | 5-day windows: at most 50 rows |
 | Required `created_time` for posts and messages | Required for posts, unclear for messages | Required for both | Always sent |
 | Fields of posts and messages | Only `guid` when `fields` is omitted | Only requested fields | Requests every field |
 | Guid range "on a metrics request" | A 400 | Applies to topic metrics, not to post analytics with metrics | Uses the guid cursor with metrics |

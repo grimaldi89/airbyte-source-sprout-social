@@ -29,7 +29,7 @@ Talk to the owner in Portuguese.
 - cases: `updated_time.in(...)` windows of at most 7 days, cursor paging, sort updated_time:asc.
 - Range filters use `..` (inclusive end) with inclusive window ends.
 - Rate limit 60 req/min: `api_budget` + RATE_LIMITED on 429, RETRY on 202 and 5xx, config error on 401/403.
-- As built: metrics are free strings (no enum) with defaults in the manifest's jinja; profile windows P365D, posts P90D (guid cursor), messages P7D, listening messages P1D, listening metrics P30D, cases P7D; every body sends `timezone: UTC`; lookback `P{lookback_days}D` (default 7) on every incremental stream; budget 58/min. `url` (not deprecated `url_base`/`path`).
+- As built: metrics are free strings (no enum) with defaults in the manifest's jinja; profile windows P365D, posts P90D (guid cursor), messages P7D, listening messages P1D, listening metrics P5D (≤ 50 rows: the topic metrics `limit` default is undocumented, other clients say 50; `listening_networks` maxItems 10), cases P7D; every body sends `timezone: UTC`; lookback `P{lookback_days}D` (default 7) on every incremental stream; budget 58/min. `url` (not deprecated `url_base`/`path`).
 - Unit tests (`unit_tests/`, Poetry, airbyte-cdk pinned to 7.49.0, which needs Python >= 3.11, so CI matrix is 3.11-3.13) start the mock in-process with its clock frozen at test start, and load the manifest without `api_budget`. Local venv: `.venv/` at the repo root (`pip install airbyte-cdk==7.49.0 pytest`).
 - The CDK drops null values from records; one OAuth token request per stream (each stream has its own authenticator).
 
@@ -59,7 +59,7 @@ To do:
 - `message_count` vs `messages_count`: both accepted.
 - Case example JSON is malformed (`{[ ... ]}`). The mock uses arrays. Case `type` is lowercase in the example and uppercase in filters.
 - The OAuth token response isn't documented. The mock assumes standard `access_token`, `token_type` and `expires_in`.
-- Default timezone isn't documented for messages and analytics; the mock assumes UTC (cases: America/Chicago, as documented). Post limit max isn't documented; assumed 100.
+- Default timezone isn't documented for messages and analytics; the mock assumes UTC (cases: America/Chicago, as documented). 
 - Metrics not available for a profile's network are omitted. An unknown metric returns 400.
 - GMB data is limited to the last 30 days (messages).
 - Analytics on a profile of an unsupported network: the live API answers 400 "Customer Profiles not a supported type: [<id>]" (seen by the owner on post_analytics). The connector IGNOREs that 400 (one profile per request, so the profile is skipped with a log line). The mock rejects networks without a metrics table in the docs: GMB for both endpoints, Bluesky for profile analytics.
@@ -67,6 +67,7 @@ To do:
 - Listening messages need a `network` or `profile` filter (not in the docs; the live API returned "Listening Messages requests must have a network or a profile filter", seen by the owner). The connector sends `network.eq(...)` from the `listening_networks` config (default FACEBOOK, INSTAGRAM, YOUTUBE, LINKEDIN, TUMBLR, WWW, TIKTOK, BLUESKY, the values the docs' examples use) on both Listening streams; the mock enforces it on messages.
 - Posts/messages return only the requested fields (guid only when `fields` is omitted); listening messages always include guid, as in the example. Topic metric dimension values are lowercase (the docs' examples disagree).
 - `created_time` is required by the mock for posts and group messages (the default range isn't documented). Post sort default: `created_time:desc`.
+- Post page size: `limit` takes 100 but the docs say "50 messages per response"; the guid cursor stops only on an empty page, and the mock returns at most 50 per response. Topic metrics `limit` default: undocumented, other clients (n8n node) say 50; the mock drops rows past it.
 - "A guid range on a metrics request" is read as the topic metrics endpoint: post_analytics accepts metrics with the guid cursor.
 - Unknown topic id: 403, like an unknown profile, group or customer. Yelp, Trustpilot, TripAdvisor and Glassdoor are excluded.
 

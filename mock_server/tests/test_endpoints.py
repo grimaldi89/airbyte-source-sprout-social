@@ -514,3 +514,19 @@ def test_cases_message_link(client):
 ])
 def test_cases_validation(client, body):
     assert client.post(CASES, body).status == 400
+
+
+def test_posts_at_most_50_per_response(client):
+    # "Pagination is based on 50 messages per response", while limit takes up to 100.
+    body = posts_body(ids=(FB, X), created="2026-01-01..2026-12-06", limit=100)
+    r = client.post(POSTS, body)
+    assert len(r.data) == 50
+    cursor = client.post(POSTS, {**body, "sort": ["guid:asc"]})
+    assert len(cursor.data) == 50
+
+
+def test_listening_metrics_default_limit_is_50(client):
+    body = {"filters": ["created_time.in(2026-11-01..2026-11-30)"], "metrics": ["messages_count"],
+            "dimensions": ["created_time.by(day)", "network"]}
+    assert len(client.post(LMETRICS, body).data) == 50
+    assert len(client.post(LMETRICS, {**body, "limit": 1000}).data) > 50
