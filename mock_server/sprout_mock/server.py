@@ -670,7 +670,11 @@ class SproutApi:
         limit = get_int(body, "limit", 50, 1, 100)
         page = get_int(body, "page", 1, 1, 10**6)
         sort = get_sort(body, {"created_time"} | TOPIC_METRICS, "created_time:desc")
-        _, records = self._listening_records(topic_id, body, tz)
+        groups, records = self._listening_records(topic_id, body, tz)
+        # The real API rejects message requests without one of these filters
+        # (seen against the live API; every docs example has one).
+        if not any(c.field in ("network", "profile") for g in groups for c in g):
+            raise bad_request("Listening Messages requests must have a network or a profile filter")
         # The docs say message-level data from Reddit isn't available.
         records = [r for r in records if r["network"] != "REDDIT"]
         records = sort_records(records, sort, lambda r, f: r["_created"] if f == "created_time"

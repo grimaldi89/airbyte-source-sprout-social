@@ -63,6 +63,7 @@ To do:
 - Metrics not available for a profile's network are omitted. An unknown metric returns 400.
 - GMB data is limited to the last 30 days.
 - No X data and no Reddit message-level data in Listening (Reddit still counts in topic metrics).
+- Listening messages need a `network` or `profile` filter (not in the docs; the live API returned "Listening Messages requests must have a network or a profile filter", seen by the owner). The connector sends `network.eq(...)` from the `listening_networks` config (default FACEBOOK, INSTAGRAM, YOUTUBE, LINKEDIN, TUMBLR, WWW, TIKTOK, BLUESKY, the values the docs' examples use) on both Listening streams; the mock enforces it on messages.
 - Posts/messages return only the requested fields (guid only when `fields` is omitted); listening messages always include guid, as in the example. Topic metric dimension values are lowercase (the docs' examples disagree).
 - `created_time` is required by the mock for posts and group messages (the default range isn't documented). Post sort default: `created_time:desc`.
 - "A guid range on a metrics request" is read as the topic metrics endpoint: post_analytics accepts metrics with the guid cursor.

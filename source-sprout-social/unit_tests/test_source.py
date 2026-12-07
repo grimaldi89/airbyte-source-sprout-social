@@ -304,7 +304,27 @@ def test_listening_metrics(mock):
     assert len(keys) == len(set(keys))
     start = datetime.fromisoformat(days_ago(5)).replace(tzinfo=timezone.utc)
     messages = mock.state.dataset.listening(TOPIC, start, NOW + timedelta(seconds=1))
-    assert sum(r["metrics"]["messages_count"] for r in rows if r["topic_id"] == TOPIC) == len(messages)
+    # REDDIT isn't in the default network filter.
+    assert sum(r["metrics"]["messages_count"] for r in rows if r["topic_id"] == TOPIC) == len(
+        [m for m in messages if m["network"] != "REDDIT"])
+    assert "REDDIT" not in {r["network"] for r in rows}
+
+
+def test_listening_network_filter(mock):
+    # The live API rejects Listening message requests without a network or profile filter.
+    run_read(config_for(mock, start_date=days_ago(1), topic_ids=[TOPIC]), "listening_messages")
+    run_read(config_for(mock, start_date=days_ago(1), topic_ids=[TOPIC]), "listening_metrics")
+    default = "network.eq(FACEBOOK,INSTAGRAM,YOUTUBE,LINKEDIN,TUMBLR,WWW,TIKTOK,BLUESKY)"
+    for suffix in ("/messages", "/metrics"):
+        sent = [e for e in requests_to(mock, suffix) if "/listening/" in e["path"]]
+        assert sent and all(default in e["body"]["filters"] for e in sent)
+
+    mock.state.reset()
+    config = config_for(mock, start_date=days_ago(1), topic_ids=[TOPIC], listening_networks=["INSTAGRAM", "REDDIT"])
+    rows = records(run_read(config, "listening_metrics"), "listening_metrics")
+    assert rows and {r["network"] for r in rows} <= {"INSTAGRAM", "REDDIT"}
+    rows = records(run_read(config, "listening_messages"), "listening_messages")
+    assert rows and {r["network"] for r in rows} == {"INSTAGRAM"}
 
 
 # --- cases --------------------------------------------------------------------------

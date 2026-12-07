@@ -90,8 +90,8 @@ definitions:
           - 400
         error_message: >-
           Sprout Social rejected the request: {{ response.get('error') if
-          response is mapping else 'no details' }}. Check the metric names in
-          the source configuration.
+          response is mapping else 'no details' }}. Check the metric names and
+          the Listening networks in the source configuration.
 
   base_requester:
     type: HttpRequester
@@ -607,6 +607,8 @@ definitions:
             value:
               filters:
                 - "created_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+                # The API requires a network (or profile) filter on Listening requests.
+                - "network.eq({{ (config.get('listening_networks') or ['FACEBOOK', 'INSTAGRAM', 'YOUTUBE', 'LINKEDIN', 'TUMBLR', 'WWW', 'TIKTOK', 'BLUESKY']) | join(',') }})"
               fields:
                 - guid
                 - created_time
@@ -700,6 +702,8 @@ definitions:
             value:
               filters:
                 - "created_time.in({{ stream_interval['start_time'] }}..{{ stream_interval['end_time'] }})"
+                # The API requires a network (or profile) filter on Listening requests.
+                - "network.eq({{ (config.get('listening_networks') or ['FACEBOOK', 'INSTAGRAM', 'YOUTUBE', 'LINKEDIN', 'TUMBLR', 'WWW', 'TIKTOK', 'BLUESKY']) | join(',') }})"
               metrics:
                 - messages_count
                 - engagements
@@ -948,20 +952,37 @@ spec:
           - - lifetime.impressions
             - lifetime.reactions
         order: 7
+      listening_networks:
+        type: array
+        title: Listening Networks
+        description: >-
+          Networks of the listening_messages and listening_metrics streams,
+          sent as a network.eq() filter, which the API requires. Leave empty
+          for FACEBOOK, INSTAGRAM, YOUTUBE, LINKEDIN, TUMBLR, WWW, TIKTOK and
+          BLUESKY. Sprout doesn't provide X data in Listening, nor Reddit
+          message-level data.
+        items:
+          type: string
+        uniqueItems: true
+        examples:
+          - - INSTAGRAM
+            - TIKTOK
+            - WWW
+        order: 8
       api_url:
         type: string
         title: API URL
         description: Base URL of the Sprout Social API. Only change it for testing.
         default: https://api.sproutsocial.com
         airbyte_hidden: true
-        order: 8
+        order: 9
       token_url:
         type: string
         title: OAuth Token URL
         description: OAuth token endpoint. Only change it for testing.
         default: https://identity.sproutsocial.com/oauth2/84e39c75-d770-45d9-90a9-7b79e3037d2c/v1/token
         airbyte_hidden: true
-        order: 9
+        order: 10
     additionalProperties: true
 
 metadata:
