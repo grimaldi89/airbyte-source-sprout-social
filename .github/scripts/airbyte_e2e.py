@@ -351,10 +351,17 @@ def main():
         raise E2EFailure("The connector didn't get an OAuth token from the token endpoint")
     if {e.get("auth") for e in api} != {"oauth"}:
         raise E2EFailure(f"API requests didn't all use the OAuth token: {sorted({str(e.get('auth')) for e in api})}")
-    unexpected = sorted({e["status"] for e in log} - {200, 429})
+    # The analytics endpoints answer 400 for profiles of a network they don't cover (the mock's
+    # Bluesky and Google My Business profiles), and the connector skips those profiles.
+    skipped = [e for e in log if e["status"] == 400 and e["path"].split("/v1/")[-1].split("/", 1)[-1]
+               in ("analytics/profiles", "analytics/posts")]
+    unexpected = sorted({e["status"] for e in log if e not in skipped} - {200, 429})
     if unexpected:
         raise E2EFailure(f"The mock answered with unexpected statuses: {unexpected}")
-    print(f"  {len(tokens)} token requests, {len(api)} API requests, {statuses.get(429, 0)} rate limited")
+    if not skipped:
+        raise E2EFailure("No analytics request was rejected for an unsupported profile, as the mock should do")
+    print(f"  {len(tokens)} token requests, {len(api)} API requests, {statuses.get(429, 0)} rate limited, "
+          f"{len(skipped)} analytics requests for unsupported profiles")
 
     print(f"\nE2E OK: sync 1 emitted {first_total} records, sync 2 emitted {second_total}.")
 

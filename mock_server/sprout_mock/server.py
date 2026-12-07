@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import filters as F
-from .data import ALL_POST_METRICS, ALL_PROFILE_METRICS, TOPIC_METRICS, UTC, Dataset, days_between
+from .data import ALL_POST_METRICS, ALL_PROFILE_METRICS, METRICS, TOPIC_METRICS, UTC, Dataset, days_between
 
 API_VERSION = "1.1"
 SERVER_VERSION = "1.1.3018"
@@ -436,6 +436,15 @@ class SproutApi:
             raise ApiError(403, f"Access denied to profiles: {', '.join(map(str, denied))}")
         return list(dict.fromkeys(ids))
 
+    def _check_analytics_support(self, ids: list[int], kind: str) -> None:
+        # The live API rejects a profile whose network the analytics endpoint doesn't cover,
+        # with this message. The mock uses the docs' per-network metric tables: no "Owned
+        # Profile Metrics" table (Bluesky, Google My Business) means no profile analytics,
+        # no "Post Metrics" table (Google My Business) means no post analytics.
+        unsupported = [i for i in ids if kind not in METRICS.get(self.data.network_of(i).metrics_name or "", {})]
+        if unsupported:
+            raise bad_request(f"Customer Profiles not a supported type: [{', '.join(map(str, unsupported))}]")
+
     # metadata
     def metadata(self, kind: str) -> dict:
         d = self.data
@@ -450,6 +459,7 @@ class SproutApi:
         groups = F.parse_filters(body.get("filters"))
         check_filter_fields(groups, lambda f: f in ("customer_profile_id", "reporting_period"))
         ids = self._profile_ids(groups)
+        self._check_analytics_support(ids, "profile")
         conditions = F.conditions_for(groups, "reporting_period")
         if len(conditions) != 1:
             raise bad_request("A single reporting_period.in(start..end) filter is required")
@@ -464,14 +474,8 @@ class SproutApi:
         limit = get_int(body, "limit", 1000, 1, 1000)
 
         today = self.now().date()
-        gmb_since = today - timedelta(days=GMB_DAYS)
         days = [d for d in days_between(period.start, period.end) if self.data.first_day <= d <= today]
-        rows = []
-        for day in days:
-            for pid in ids:
-                if self.data.network_of(pid).network_type == "google_my_business" and day < gmb_since:
-                    continue
-                rows.append((day, pid))
+        rows = [(day, pid) for day in days for pid in ids]
         start, end, total_pages = page_paging(len(rows), page, limit)
         data = [{"dimensions": {"reporting_period.by(day)": day.isoformat(), "customer_profile_id": pid},
                  "metrics": self.data.profile_day_metrics(pid, day, metrics)}
@@ -485,6 +489,7 @@ class SproutApi:
                             or any(a.startswith(f + ".") for a in allowed_fields))
         tz = get_timezone(body)
         ids = self._profile_ids(groups)
+        self._check_analytics_support(ids, "post")
         window = single_range(groups, "created_time", tz, required=True)
         metrics = get_list(body, "metrics")
         unknown = [m for m in metrics if m not in ALL_POST_METRICS]
@@ -496,9 +501,7 @@ class SproutApi:
         sort = get_sort(body, {"created_time", "guid"}, "created_time:desc")
         cursor = self._guid_cursor(groups, sort, body)
 
-        gmb_since = self.now() - timedelta(days=GMB_DAYS)
-        records = [p for p in self.data.posts(ids, window.start, window.end)
-                   if not (p["network"] == "GOOGLE_MY_BUSINESS" and p["_created"] < gmb_since)]
+        records = self.data.posts(ids, window.start, window.end)
         aliases = {"created_time": "_created", "tag_id": "internal.tags.id"}
         others = [g for g in groups if g is not cursor]
         records = [r for r in records if F.matches(others, lambda f, r=r: resolve(r, aliases.get(f, f)), tz)]
