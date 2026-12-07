@@ -100,6 +100,7 @@ A first sync of a long history makes many requests. For example, Listening messa
 - **403 on `check`**: the customer ID is wrong, or the credentials can't access it.
 - **401**: the API token was revoked, or the OAuth client was deleted or its secret rotated.
 - **No X (Twitter) data**: accept the X Content End User License Agreement in Sprout.
+- `profile_analytics` and `post_analytics` skip profiles whose network the analytics endpoints don't cover (the API answers `Customer Profiles not a supported type`), with a message in the sync log. From the docs' metrics tables, these are Google My Business profiles, and Bluesky profiles in `profile_analytics`.
 - **Google My Business** data is limited by Sprout to the last 30 days. **Yelp, Trustpilot, TripAdvisor and Glassdoor** data isn't available through the API.
 - Sprout doesn't provide X data or Reddit message-level data in Listening; Reddit still counts in `listening_metrics` when `REDDIT` is in **Listening Networks**.
 - The API rejects Listening message requests that have no network or profile filter, so the connector always sends `network.eq(...)` with the **Listening Networks**.
@@ -121,6 +122,7 @@ A few points of the Sprout API docs are ambiguous. The connector handles both re
 
 | Version | Date       | Pull Request | Subject         |
 | :------ | :--------- | :----------- | :-------------- |
+| 0.0.3   | 2026-12-07 | [5](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/5) | Skip profiles the analytics endpoints don't support |
 | 0.0.2   | 2026-12-07 | [3](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/3) | Send a network filter on Listening requests, add the Listening Networks option |
 | 0.0.1   | 2026-12-06 | [1](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/1) | Initial release |
 

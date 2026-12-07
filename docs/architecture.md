@@ -187,7 +187,8 @@ Sprout data changes after it is created: post lifetime metrics grow, messages ge
 | `5xx`, network errors | CDK default retries with exponential backoff | `system_error` after 8 retries |
 | `401` | `FAIL`: check the token or OAuth client | `config_error` |
 | `403` | `FAIL` with the API's message: check the customer ID and access | `config_error` |
-| `400` | `FAIL` with the API's message, for example `Invalid metrics: nope` | `config_error` |
+| `400` `Customer Profiles not a supported type: [<id>]` | `IGNORE`: the analytics endpoints don't cover that profile's network, and each analytics request has one profile, so the profile is skipped with a log message | |
+| other `400` | `FAIL` with the API's message, for example `Invalid metrics: nope` | `config_error` |
 
 The API allows 60 requests per minute, refilled at one per second. The manifest's `api_budget` declares a `MovingWindowCallRatePolicy` of 58 per minute for all requests of a sync, with a small margin for clock drift and for other clients of the same account, and reads `X-RateLimit-Remaining`.
 
@@ -227,7 +228,7 @@ The API allows 60 requests per minute, refilled at one per second. The manifest'
 | Fields of posts and messages | Only `guid` when `fields` is omitted | Only requested fields | Requests every field |
 | Guid range "on a metrics request" | A 400 | Applies to topic metrics, not to post analytics with metrics | Uses the guid cursor with metrics |
 
-The mock also follows the docs' network limitations: Google My Business data covers the last 30 days only, Listening has no X data and no Reddit messages (Reddit still counts in topic metrics). Like the live API, it rejects Listening message requests without a `network` or `profile` filter; the docs don't say so, but the live API returned that error.
+The mock also follows the docs' network limitations: the analytics endpoints answer `400 Customer Profiles not a supported type: [<ids>]` (the live API's message) for profiles whose network has no metrics table in the docs: Google My Business for both endpoints, Bluesky for profile analytics. Google My Business messages cover the last 30 days only, Listening has no X data and no Reddit messages (Reddit still counts in topic metrics). Like the live API, it rejects Listening message requests without a `network` or `profile` filter; the docs don't say so, but the live API returned that error.
 
 ## Security
 

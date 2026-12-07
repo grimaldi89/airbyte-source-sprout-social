@@ -14,7 +14,7 @@ TOPIC = "81391723128379"
 LMESSAGES = C + f"/listening/topics/{TOPIC}/messages"
 LMETRICS = C + f"/listening/topics/{TOPIC}/metrics"
 CASES = C + "/cases/filter"
-FB, X, GMB = 2000002, 2000001, 2000010
+FB, X, BSKY, GMB = 2000002, 2000001, 2000009, 2000010
 
 
 def ts(value: str) -> datetime:
@@ -72,9 +72,12 @@ def test_profile_analytics_no_future_days(client):
     assert max(days) == "2026-12-06"
 
 
-def test_profile_analytics_gmb_last_30_days(client):
-    rows = client.post(PROFILES, profiles_body(ids=(GMB,), period="2026-01-01..2026-12-31")).data
-    assert len(rows) == 31 and all(row["metrics"] == {} for row in rows)
+def test_profile_analytics_unsupported_networks(client):
+    # No "Owned Profile Metrics" table in the docs for Google My Business and Bluesky. The
+    # message is the live API's.
+    r = client.post(PROFILES, profiles_body(ids=(FB, GMB, BSKY)))
+    assert r.status == 400
+    assert r.body["error"] == f"Customer Profiles not a supported type: [{GMB}, {BSKY}]"
 
 
 def test_profile_analytics_paging(client):
@@ -236,20 +239,22 @@ def test_posts_timezone_shifts_the_window(client):
     assert utc != {r["created_time"] for r in chicago}
 
 
-def test_posts_gmb_last_30_days(client):
-    rows = walk_pages(client, POSTS, posts_body(ids=(GMB,), created="2026-01-01..2026-12-06", fields=["created_time"], limit=100))
-    assert rows and min(ts(r["created_time"]) for r in rows) >= datetime(2026, 11, 6, 12, tzinfo=UTC)
+def test_posts_unsupported_networks(client):
+    # Google My Business has no "Post Metrics" table in the docs; Bluesky has one.
+    r = client.post(POSTS, posts_body(ids=(GMB,), created="2026-11-20..2026-12-06"))
+    assert r.status == 400 and r.body["error"] == f"Customer Profiles not a supported type: [{GMB}]"
+    assert client.post(POSTS, posts_body(ids=(BSKY,), created="2026-11-20..2026-12-06")).status == 200
 
 
 def test_posts_result_cap(client):
-    ids = range(2000001, 2000011)
+    ids = range(2000001, 2000010)  # every profile but Google My Business
     r = client.post(POSTS, posts_body(ids=ids, created="2024-01-01..2026-12-06", limit=1))
     assert r.body["paging"]["total_pages"] == 10_000
 
 
 def test_posts_metrics_unavailable_for_network_are_omitted(client):
-    row = client.post(POSTS, posts_body(ids=(GMB,), created="2026-11-20..2026-12-06",
-                                        metrics=["lifetime.impressions"], limit=1)).data[0]
+    row = client.post(POSTS, posts_body(ids=(BSKY,), created="2026-11-20..2026-12-06",
+                                        metrics=["lifetime.video_view_time"], limit=1)).data[0]
     assert row["metrics"] == {}
 
 
