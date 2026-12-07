@@ -22,6 +22,7 @@ This source syncs data from the [Sprout Social API](https://api.sproutsocial.com
    - **Profile IDs**: the `customer_profile_id`s to read analytics for. Empty means every profile.
    - **Listening Topic IDs**: the topics to read. Empty means every topic.
    - **Profile Metrics** and **Post Metrics**: the metrics of `profile_analytics` and `post_analytics`. Empty means a default set that covers most networks (listed below).
+   - **Listening Networks**: the networks of `listening_messages` and `listening_metrics`. Empty means `FACEBOOK`, `INSTAGRAM`, `YOUTUBE`, `LINKEDIN`, `TUMBLR`, `WWW`, `TIKTOK` and `BLUESKY`. Add `REDDIT` to count Reddit in `listening_metrics`.
 6. Click **Set up source**.
 
 ## Supported sync modes
@@ -100,7 +101,8 @@ A first sync of a long history makes many requests. For example, Listening messa
 - **401**: the API token was revoked, or the OAuth client was deleted or its secret rotated.
 - **No X (Twitter) data**: accept the X Content End User License Agreement in Sprout.
 - **Google My Business** data is limited by Sprout to the last 30 days. **Yelp, Trustpilot, TripAdvisor and Glassdoor** data isn't available through the API.
-- Sprout doesn't provide X data or Reddit message-level data in Listening; Reddit still counts in `listening_metrics`.
+- Sprout doesn't provide X data or Reddit message-level data in Listening; Reddit still counts in `listening_metrics` when `REDDIT` is in **Listening Networks**.
+- The API rejects Listening message requests that have no network or profile filter, so the connector always sends `network.eq(...)` with the **Listening Networks**.
 - Paid (ad account) data and publishing posts aren't synced.
 
 ## Notes on the API documentation
@@ -109,6 +111,7 @@ A few points of the Sprout API docs are ambiguous. The connector handles both re
 
 - The topics example is a bare JSON array, while every other endpoint wraps results in `{"data": [...]}`. Both are accepted.
 - The Listening message example nests `sentiment`, `explicit_label` and `language` under `listening_metadata`, while the field table lists them at the top level. The connector always puts them at the top level.
+- The docs don't say that a network or profile filter is required on Listening requests, but every example has one and the API returns `400 Listening Messages requests must have a network or a profile filter` without it.
 - `availability_time` of topics is an ISO datetime in the field table and epoch milliseconds in the example. The schema accepts both.
 
 ## Changelog
@@ -118,6 +121,7 @@ A few points of the Sprout API docs are ambiguous. The connector handles both re
 
 | Version | Date       | Pull Request | Subject         |
 | :------ | :--------- | :----------- | :-------------- |
-| 0.0.1   | 2026-12-06 | TBD          | Initial release |
+| 0.0.2   | 2026-12-07 | [3](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/3) | Send a network filter on Listening requests, add the Listening Networks option |
+| 0.0.1   | 2026-12-06 | [1](https://github.com/grimaldi89/airbyte-source-sprout-social/pull/1) | Initial release |
 
 </details>

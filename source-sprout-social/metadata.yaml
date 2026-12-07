@@ -17,7 +17,7 @@ data:
   connectorSubtype: api
   connectorType: source
   definitionId: d6cf09f9-9d62-4277-8a66-1452405aa100
-  dockerImageTag: 0.0.1
+  dockerImageTag: 0.0.2
   dockerRepository: airbyte/source-sprout-social
   githubIssueLabel: source-sprout-social
   icon: icon.svg

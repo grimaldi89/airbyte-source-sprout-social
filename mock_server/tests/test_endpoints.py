@@ -359,7 +359,7 @@ def test_messages_by_id(client):
 
 
 def listening_body(created="2026-12-01..2026-12-01", **kw):
-    return {"filters": [f"created_time.in({created})"], "fields": ["created_time", "network", "sentiment", "language"], **kw}
+    return {"filters": [f"created_time.in({created})", "network.neq(TWITTER)"], "fields": ["created_time", "network", "sentiment", "language"], **kw}
 
 
 def test_listening_messages(client):
@@ -398,6 +398,9 @@ def test_listening_messages_filters(client):
     (listening_body(fields=["customer_profile_id"]), 400),
     (listening_body(metrics=["lifetime.likes"]), 400),
     ({**listening_body(), "filters": []}, 400),
+    # The live API requires a network or a profile filter on messages.
+    ({**listening_body(), "filters": ["created_time.in(2026-12-01..2026-12-01)"]}, 400),
+    ({**listening_body(), "filters": ["created_time.in(2026-12-01..2026-12-01)", "profile.eq(1)"]}, 200),
     ({**listening_body(), "filters": ["created_time.in(2026-12-01..2026-12-01)", "guid.gt(1)"]}, 400),
 ])
 def test_listening_messages_validation(client, body, status):
